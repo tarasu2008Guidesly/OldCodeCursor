@@ -177,8 +177,8 @@ fun BhashaLensScreen(viewModel: MainViewModel) {
                 Text("1. Hindi text", style = MaterialTheme.typography.titleLarge)
                 if (state.readBy.isNotBlank()) {
                     Text(
-                        if (state.readBy == "Gemini") {
-                            "Read by Gemini from the image."
+                        if (state.readBy.startsWith("Gemini")) {
+                            "Read by ${state.readBy} from the image."
                         } else {
                             "Read by the phone. For handwriting or notebook pages, use Read with Gemini below."
                         },
@@ -204,6 +204,21 @@ fun BhashaLensScreen(viewModel: MainViewModel) {
                         enabled = state.hindi.isNotBlank() || state.speaking,
                     ) { Text(if (state.speaking) "■ Stop" else "Listen") }
                     TextButton(onClick = viewModel::readAgain, enabled = idle) { Text("Read again") }
+                }
+                if (state.spellingNotes.isNotBlank()) {
+                    Card(
+                        modifier = Modifier.fillMaxWidth(),
+                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.secondaryContainer),
+                    ) {
+                        Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Text("Spelling check", style = MaterialTheme.typography.titleSmall)
+                            Text(
+                                "The box shows the standard words. These were written differently on the page:",
+                                style = MaterialTheme.typography.bodySmall,
+                            )
+                            SelectionContainer { Text(state.spellingNotes, style = MaterialTheme.typography.bodyMedium) }
+                        }
+                    }
                 }
                 FilledTonalButton(
                     onClick = viewModel::readWithGemini,
@@ -455,7 +470,7 @@ private fun SettingsDialog(
                     Column(modifier = Modifier.weight(1f)) {
                         Text("Hindi only", style = MaterialTheme.typography.titleSmall)
                         Text(
-                            "Remove phone/app text, page headers, ruled-line marks and other non-Hindi lines.",
+                            "Keep only Hindi words: remove numbers (31, ३१), English and other languages, phone/app text and stray marks.",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )

@@ -66,6 +66,8 @@ data class UiState(
     val autoGeminiRead: Boolean = false,
     /** Settings: drop non-Hindi lines (phone UI, page headers, ruled-line marks). */
     val hindiOnly: Boolean = true,
+    /** Gemini's spelling check: where the writer's spelling differs from the standard word. */
+    val spellingNotes: String = "",
     val showCrop: Boolean = false,
     val cropped: Boolean = false,
 )
@@ -83,7 +85,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         UiState(
             speechRate = prefs.getFloat(KEY_RATE, 1.0f).takeIf { it in SPEECH_RATES } ?: 1.0f,
             hasApiKey = apiKey().isNotBlank(),
-            autoGeminiRead = prefs.getBoolean(KEY_AUTO_GEMINI_READ, false),
+            autoGeminiRead = prefs.getBoolean(KEY_AUTO_GEMINI_READ, true),
             hindiOnly = prefs.getBoolean(KEY_HINDI_ONLY, true),
         ),
     )
@@ -269,7 +271,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 "Text was found, but no Hindi (Devanagari) letters. Check that the image has Hindi text."
             else -> null
         }
-        _state.update { it.copy(busy = null, hasRead = true, hindi = result.text, info = info, readBy = "Phone") }
+        _state.update {
+            it.copy(busy = null, hasRead = true, hindi = result.text, info = info, readBy = "Phone", spellingNotes = "")
+        }
     }
 
     /** Button: read the exact Hindi letters with Gemini (handwriting, notebook pages, blurry text). */
@@ -308,15 +312,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 ImageLoader.encodeForUpload(file, maxSide = 3072),
                 ImageLoader.encodeEnhancedForUpload(file),
             )
-            gemini.readHindi(key, images) { status -> _state.update { it.copy(busy = status) } }
+            gemini.readHindi(key, images, _state.value.hindiOnly) { status -> _state.update { it.copy(busy = status) } }
         }
-        val text = if (_state.value.hindiOnly) HindiCleanup.clean(raw) else raw
+        val text = if (_state.value.hindiOnly) HindiCleanup.clean(raw.hindi) else raw.hindi
         _state.update {
             it.copy(
                 busy = null,
                 hasRead = true,
                 hindi = text,
-                readBy = "Gemini",
+                readBy = "Gemini" + if (raw.model.isNotBlank()) " (${raw.model})" else "",
+                spellingNotes = raw.notes,
                 info = if (text.isBlank()) "Gemini found no Hindi text in this image." else null,
             )
         }

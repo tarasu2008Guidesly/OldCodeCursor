@@ -88,9 +88,15 @@ class LogicTest {
             "Page 3",
         ).joinToString("\n")
         assertEquals(
-            "मेरा नाम राम है।\nआज सोमवार है\n12/05/2026\n\n(१) पानी पीना [?] ज़रूरी है",
+            "मेरा नाम राम है।\nआज सोमवार है\n\nपानी पीना [?] ज़रूरी है",
             HindiCleanup.clean(raw),
         )
+    }
+
+    @Test
+    fun notebookCountingPageKeepsOnlyHindiWords() {
+        val page = "गिनती ginthee Numerals\n31  इकतीस  ३१\n36  छत्तीस  ३६\n39  उनतालीस  ३९"
+        assertEquals("गिनती\nइकतीस\nछत्तीस\nउनतालीस", HindiCleanup.clean(page))
     }
 
     @Test

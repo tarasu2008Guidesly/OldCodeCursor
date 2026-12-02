@@ -1,51 +1,49 @@
 package com.bhashalens.app.ocr
 
 /**
- * Removes the unwanted content that comes with screenshots and notebook photos:
- * phone/app text (clock, battery, "Share", "Edit"), ruled-line marks such as "| | _ ~",
- * page headers in English, and stray symbols. Keeps every line that has Hindi letters,
- * plus number-only lines (dates, amounts) that sit between Hindi lines.
+ * "Hindi only": keeps just the Hindi words.
+ * Removes numbers (31 and ३१), English and other-language words, phone/app text
+ * (clock, battery, "Share", "Edit"), page headers and ruled-line marks / stray symbols.
+ * Line breaks and blank lines between paragraphs are kept. "[?]" (unreadable word) is kept.
  */
 object HindiCleanup {
-    private val edgeJunk = Regex("^[\\s|_~=*•·.,:;'\"`^°!?\\-–—<>/\\\\]+|[\\s|_~=*•·,:;'\"`^°\\-–—<>/\\\\]+$")
-    private val innerJunk = Regex("[|_~=•·`^°]{2,}")
-    private val spaces = Regex("[ \\t]{2,}")
+    private const val UNREADABLE = "[?]"
 
     fun clean(text: String): String {
-        val lines = text.lines().map { tidy(it) }
-        val keep = BooleanArray(lines.size) { i -> Devanagari.count(lines[i]) >= 2 }
-
-        // Keep number lines (dates, amounts) only when Hindi is right above or below them.
-        for (i in lines.indices) {
-            if (!keep[i] && isNumberLine(lines[i])) {
-                val above = (i - 1 downTo 0).firstOrNull { lines[it].isNotBlank() }
-                val below = (i + 1 until lines.size).firstOrNull { lines[it].isNotBlank() }
-                if ((above != null && keep[above]) || (below != null && keep[below])) keep[i] = true
-            }
-        }
-
-        // Rebuild, keeping single blank lines between paragraphs.
         val out = StringBuilder()
         var pendingBreak = false
-        lines.forEachIndexed { i, line ->
-            if (keep[i]) {
+        for (raw in text.lines()) {
+            val line = hindiWords(raw)
+            if (line.isNotEmpty()) {
                 if (out.isNotEmpty()) out.append(if (pendingBreak) "\n\n" else "\n")
                 out.append(line)
                 pendingBreak = false
-            } else if (line.isBlank() && out.isNotEmpty()) {
+            } else if (raw.isBlank() && out.isNotEmpty()) {
                 pendingBreak = true
             }
         }
         return out.toString().trim()
     }
 
-    private fun tidy(line: String): String =
-        line.replace(innerJunk, " ")
-            .replace(edgeJunk, "")
-            .replace(spaces, " ")
-            .trim()
+    /** The Hindi words of one line, joined by single spaces ("" when the line has none). */
+    fun hindiWords(line: String): String {
+        val words = line.split(Regex("\\s+")).mapNotNull { token ->
+            if (token == UNREADABLE) return@mapNotNull token
+            // Keep Devanagari letters, signs and the danda; drop digits (ASCII + Devanagari), Latin and symbols.
+            val kept = token.filter { isHindiLetter(it) || it == '।' || it == '॥' }
+                .trimStart('।', '॥')
+            if (kept.any { isHindiBase(it) }) kept else null
+        }
+        // A line that is only "[?]" marks is not content.
+        if (words.all { it == UNREADABLE }) return ""
+        return words.joinToString(" ")
+    }
 
-    private fun isNumberLine(line: String): Boolean =
-        line.any { it.isDigit() || it in '०'..'९' } &&
-            line.all { it.isDigit() || it in '०'..'९' || it.isWhitespace() || it in "./-:,₹%()" }
+    /** Devanagari block minus its digits (०-९) and dandas. */
+    private fun isHindiLetter(c: Char): Boolean =
+        c in 'ऀ'..'ॿ' && c !in '०'..'९' && c != '।' && c != '॥'
+
+    /** Vowels and consonants (a word needs at least one, not just a matra or sign). */
+    private fun isHindiBase(c: Char): Boolean =
+        c in 'ऄ'..'ह' || c in 'क़'..'ॡ' || c in 'ॲ'..'ॿ'
 }

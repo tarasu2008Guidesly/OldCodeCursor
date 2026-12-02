@@ -16,6 +16,15 @@ data class SmartTranslation(
     val meaning: String,
 )
 
+/** Gemini's reading of the Hindi on the page. */
+data class GeminiReading(
+    val hindi: String,
+    /** Spelling check: where the writer's spelling differs from the standard word. */
+    val notes: String,
+    /** Which model answered, e.g. "pro-latest". */
+    val model: String,
+)
+
 class GeminiException(
     message: String,
     val keyProblem: Boolean = false,
@@ -75,19 +84,34 @@ class GeminiTranslator {
      * Reads the exact Hindi letters from the image, including handwriting
      * (notebook pages, notes, forms) where the on-phone reader struggles. No translation.
      */
-    fun readHindi(apiKey: String, images: List<ByteArray>, onStatus: (String) -> Unit): String {
+    fun readHindi(
+        apiKey: String,
+        images: List<ByteArray>,
+        hindiOnly: Boolean,
+        onStatus: (String) -> Unit,
+    ): GeminiReading {
+        var usedModel = ""
         val json = generate(
+            onModel = { usedModel = it },
             apiKey = apiKey,
             models = readModels,
-            prompt = readPrompt(images.size),
+            prompt = readPrompt(images.size, hindiOnly),
             images = images,
             firstStatus = "Gemini Pro is reading the handwriting… (can take up to a minute)",
             onStatus = onStatus,
         )
-        return json.optString("hindi").trim()
+        val notes = json.optJSONArray("spelling_notes")?.let { array ->
+            (0 until array.length()).joinToString("\n") { "• " + array.optString(it).trim() }
+        } ?: json.optString("spelling_notes").trim()
+        return GeminiReading(
+            hindi = json.optString("hindi").trim(),
+            notes = notes.trim().takeUnless { it == "•" }.orEmpty(),
+            model = usedModel.removePrefix("gemini-"),
+        )
     }
 
     private fun generate(
+        onModel: (String) -> Unit = {},
         apiKey: String,
         models: List<Model>,
         prompt: String,
@@ -100,7 +124,9 @@ class GeminiTranslator {
         for ((index, model) in models.withIndex()) {
             onStatus(if (index == 0) firstStatus else "Trying Gemini ${model.name.removePrefix("gemini-")}…")
             try {
-                return parse(call(apiKey, model.name, body))
+                val result = parse(call(apiKey, model.name, body))
+                onModel(model.name)
+                return result
             } catch (e: RetryableException) {
                 lastError = GeminiException(e.message ?: "Gemini is busy.")
             } catch (e: GeminiException) {
@@ -242,7 +268,10 @@ class GeminiTranslator {
             ONLY the Hindi message itself counts. IGNORE and never include:
             phone status bar (time, battery, network), app buttons and menus (Share, Edit, Delete, Back…),
             notebook printing (Date ____, Page No., brand names, ruled lines, margins), page numbers,
-            crossed-out words, doodles, watermarks and stray marks.
+            doodles, watermarks and stray marks. A teacher's red ticks, crosses or circles are marks, not deletions:
+            keep the writing under them. Drop only words the writer scribbled out themselves.
+            The page may be a school notebook (for example a गिनती / numbers list or a word list) written by a child:
+            read tables row by row and use the standard Hindi words the writer meant.
 
             Do these three things:
             1. "hindi": the Hindi text as it really appears${if (imageCount > 0) " in the image" else ""}, with OCR mistakes fixed. Keep the line breaks and order. Keep numbers, dates and names exactly. For unclear handwriting, choose the real Hindi word that fits the context; write [?] only if a word truly cannot be read.
@@ -256,32 +285,46 @@ class GeminiTranslator {
     }
 }
 
-private fun readPrompt(imageCount: Int): String {
+private fun readPrompt(imageCount: Int, hindiOnly: Boolean): String {
+    val wordsRule = if (hindiOnly) {
+        "- Output ONLY Hindi words. Leave out ALL numbers (both 31 and ३१), English and any other language, " +
+            "and serial numbers. For a table or list, write just the Hindi word(s) of each row on its own line."
+    } else {
+        "- If the page is a table or list, keep ONE ROW PER LINE with the columns in the same order, separated by " +
+            "two spaces (for example: \"31  इकतीस  ३१\"). Keep numbers in the form they are written (31 or ३१)."
+    }
     val images = if (imageCount >= 2) {
         "Image 1 is the original photo or screenshot. Image 2 is the SAME page cleaned up (shadows removed, " +
-            "contrast boosted) so faint or low-light pen strokes are easier to see. Compare both images for every word."
+            "contrast boosted) so faint or low-light pencil and pen strokes are easier to see. Compare both images for every word."
     } else {
         "The attached image is a photo or screenshot."
     }
     return """
-        You are an expert at reading Hindi (Devanagari) handwriting.
+        You are an expert at reading Hindi (Devanagari) handwriting, including children's school notebooks.
         $images
-        It is usually a HANDWRITTEN notebook page, often photographed in low light, but it may also be printed text.
+        It is usually a HANDWRITTEN notebook page, often photographed in low light with shadows, but it may also be printed text.
 
-        Transcribe ONLY the Hindi writing on the page, exactly, letter by letter:
-        - Read line by line, top to bottom. Use the meaning of the sentence to decide unclear letters
-          (for example क/फ, ब/व, घ/ध, म/भ, ष/प, र/ऱ, matras ि/ी, ु/ू, े/ै), always choosing real Hindi words that fit the context.
-        - Get every matra, halant (्), nukta (़), anusvara (ं), chandrabindu (ँ), visarga (ः) and conjunct right.
-        - Keep the writer's spelling as written; do not translate, summarise or rewrite.
-        - Keep the original line breaks. Put a blank line between separate paragraphs, notes or columns.
-        - Keep numbers, dates and names that are part of the Hindi notes.
+        How to read it:
+        - First work out what the page is (for example: a गिनती / counting list with numbers in words and digits,
+          a word list, a vowel/consonant practice page, a story, notes, a letter). Use that to resolve unclear handwriting.
+        - Read line by line, top to bottom.
+        $wordsRule
+        - The writer may be a child who is still learning: letters can be wobbly, matras misplaced and words misspelled.
+          Write the standard Hindi word the writer clearly MEANT (for a counting list, the correct number word for that row),
+          with every matra, halant (्), nukta (़), anusvara (ं), chandrabindu (ँ) and conjunct correct.
+        - Keep Hindi headings such as "गिनती".
+        - A teacher's red ticks, crosses, circles or underlines are marks, NOT deletions: keep the writing under them.
+          Leave out only words the writer scribbled out and rewrote.
         - IGNORE and never output: the phone status bar (time, battery, network), app buttons and menus,
           printed notebook parts (Date ____, Page No., brand names, ruled lines, margin lines), page numbers,
-          crossed-out words, doodles, watermarks and stray marks or symbols.
-        - If a word truly cannot be read even with context, write [?] in its place. Never invent whole lines.
+          shadows, doodles, watermarks and stray marks or symbols.
+        - If a word truly cannot be read even with context, write [?] in its place. Never invent extra lines.
+
+        Also fill "spelling_notes": for each word where the writer's spelling differs from the standard word you wrote,
+        add one short item in the form "लिखा: <as written> → सही: <standard>". Use an empty list if there are none.
 
         Reply with only this JSON object and nothing else:
-        {"hindi": "..."}
+        {"hindi": "...", "spelling_notes": ["..."]}
     """.trimIndent()
 }
 
