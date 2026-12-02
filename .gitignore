@@ -10,3 +10,6 @@ captures/
 *.aab
 *.ap_
 *.dex
+*.jks
+*.keystore
+keystore-*.txt

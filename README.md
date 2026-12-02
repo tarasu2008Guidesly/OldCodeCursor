@@ -21,7 +21,7 @@ Android app that **reads Hindi from a screenshot or photo**, then (optionally) *
 
 1. Open https://aistudio.google.com/apikey and sign in with Google.
 2. Tap **Create API key** and copy it. It starts with `AIza…`.
-3. In the app, open **⚙ Settings**, paste the key and tap **Save**. The key is stored only on the phone and isn't built into the APK.
+3. In the app, open **⚙ Settings**, paste the key and tap **Save**. The key is stored only on the phone and isn't built into the APK. Once the signing secrets below are set, it stays saved across updates.
 
 The free tier has daily limits. If you go over them, the app tells you to wait, or to use Offline or Google Translate instead. On the free tier, Google may use what you send to improve its products, so avoid private documents.
 
@@ -51,6 +51,15 @@ gradlew.bat :app:assembleRelease
 The APK is written to `app/build/outputs/apk/release/app-release.apk`. It's signed with the debug key, so it can be sideloaded.
 
 Requirements: JDK 17+ (21 recommended), Android SDK Platform 37.1, AGP 9.5.3, Gradle 9.6.0 (downloaded by the wrapper).
+
+## Keeping your settings across updates (signing)
+
+Android only installs a new APK *over* the old one, keeping its data and your Gemini key, when both are signed with the same key. Every build is signed with a fixed private key, supplied to GitHub Actions as two repository secrets (Settings → Secrets and variables → Actions):
+
+- `BHASHALENS_KEYSTORE_BASE64`: the keystore file, base64-encoded
+- `BHASHALENS_KEYSTORE_PASSWORD`: its password (also the key password; the alias is `bhashalens`)
+
+The keystore is never committed (`*.jks` is git-ignored). Keep a backup of it: if it's lost, the next APK can't update the installed app.
 
 ## Project layout
 

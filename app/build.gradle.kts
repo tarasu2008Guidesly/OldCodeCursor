@@ -15,15 +15,31 @@ android {
         applicationId = "com.bhashalens.app"
         minSdk = 26
         targetSdk = 36
-        versionCode = 9
-        versionName = "0.9.0"
+        versionCode = 10
+        versionName = "0.10.0"
+    }
+
+    signingConfigs {
+        // One fixed key for every build, so a new APK installs as an UPDATE over the old one and keeps
+        // the saved Gemini key and settings. The key is NOT in the repo: CI decodes it from the
+        // BHASHALENS_KEYSTORE_BASE64 / BHASHALENS_KEYSTORE_PASSWORD repository secrets.
+        val storePath = System.getenv("BHASHALENS_KEYSTORE_FILE")
+        val storePass = System.getenv("BHASHALENS_KEYSTORE_PASSWORD")
+        if (!storePath.isNullOrBlank() && !storePass.isNullOrBlank()) {
+            create("sideload") {
+                storeFile = file(storePath)
+                storePassword = storePass
+                keyAlias = "bhashalens"
+                keyPassword = storePass
+            }
+        }
     }
 
     buildTypes {
         release {
             isMinifyEnabled = false
-            // Signed with the debug key so the release APK can be sideloaded directly.
-            signingConfig = signingConfigs.getByName("debug")
+            // Without the secrets (e.g. a local build) fall back to the debug key.
+            signingConfig = signingConfigs.findByName("sideload") ?: signingConfigs.getByName("debug")
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro",

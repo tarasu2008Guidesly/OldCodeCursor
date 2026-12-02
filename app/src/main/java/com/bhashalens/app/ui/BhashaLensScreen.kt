@@ -441,6 +441,11 @@ private fun SettingsDialog(
                     TextButton(onClick = onGetKey) { Text("Get a free key") }
                 }
                 if (currentKey.isNotBlank()) {
+                    Text(
+                        "✓ A key is saved on this phone (ending …${currentKey.takeLast(4)}). You don't need to enter it again.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.primary,
+                    )
                     TextButton(onClick = onRemove) { Text("Remove saved key") }
                 }
                 HorizontalDivider()

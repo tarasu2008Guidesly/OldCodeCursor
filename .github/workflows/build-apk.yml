@@ -23,7 +23,23 @@ jobs:
       - name: Unit tests
         run: chmod +x gradlew && ./gradlew --no-daemon :app:testDebugUnitTest
 
+      # Fixed signing key from repository secrets, so every APK updates the previous one
+      # (and keeps the app's saved Gemini key). The key itself is never stored in the repo.
+      - name: Signing key
+        env:
+          KEYSTORE_B64: ${{ secrets.BHASHALENS_KEYSTORE_BASE64 }}
+        run: |
+          if [ -n "$KEYSTORE_B64" ]; then
+            printf '%s' "$KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/bhashalens.jks"
+            echo "BHASHALENS_KEYSTORE_FILE=$RUNNER_TEMP/bhashalens.jks" >> "$GITHUB_ENV"
+            echo "Using the fixed BhashaLens signing key."
+          else
+            echo "::warning::No BHASHALENS_KEYSTORE_BASE64 secret set: this APK uses a temporary key and cannot update the previous install."
+          fi
+
       - name: Build APK
+        env:
+          BHASHALENS_KEYSTORE_PASSWORD: ${{ secrets.BHASHALENS_KEYSTORE_PASSWORD }}
         run: ./gradlew --no-daemon :app:assembleRelease
 
       - name: Rename APK
