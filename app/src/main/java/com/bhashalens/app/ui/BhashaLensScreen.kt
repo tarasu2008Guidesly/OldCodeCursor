@@ -18,6 +18,8 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
@@ -28,6 +30,8 @@ import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.FilledTonalButton
@@ -74,7 +78,22 @@ fun BhashaLensScreen(viewModel: MainViewModel) {
     }
     val idle = state.busy == null
 
-    Scaffold { padding ->
+    Scaffold(
+        bottomBar = {
+            // Always visible while reading aloud, wherever you have scrolled.
+            if (state.speaking) {
+                Surface(tonalElevation = 3.dp, shadowElevation = 6.dp) {
+                    StopReadingButton(
+                        onStop = viewModel::stopSpeaking,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .navigationBarsPadding()
+                            .padding(horizontal = 16.dp, vertical = 10.dp),
+                    )
+                }
+            }
+        },
+    ) { padding ->
         Column(
             modifier = Modifier
                 .fillMaxSize()
@@ -162,13 +181,14 @@ fun BhashaLensScreen(viewModel: MainViewModel) {
                         enabled = state.hindi.isNotBlank(),
                     ) { Text("Copy") }
                     TextButton(
-                        onClick = viewModel::speakHindi,
-                        enabled = state.hindi.isNotBlank(),
-                    ) { Text("Listen") }
+                        onClick = { if (state.speaking) viewModel.stopSpeaking() else viewModel.speakHindi() },
+                        enabled = state.hindi.isNotBlank() || state.speaking,
+                    ) { Text(if (state.speaking) "■ Stop" else "Listen") }
                     TextButton(onClick = viewModel::readAgain, enabled = idle) { Text("Read again") }
                 }
                 SpeedBar(
                     rate = state.speechRate,
+                    speaking = state.speaking,
                     onRate = viewModel::setSpeechRate,
                     onStop = viewModel::stopSpeaking,
                 )
@@ -230,7 +250,9 @@ fun BhashaLensScreen(viewModel: MainViewModel) {
                                 val text = listOf(result.text, result.meaning).filter { it.isNotBlank() }.joinToString("\n\n")
                                 copy(context, target.label, text)
                             },
+                            speaking = state.speaking,
                             onListen = { viewModel.speakTranslation(target) },
+                            onStop = viewModel::stopSpeaking,
                             onUseCorrected = { viewModel.useCorrectedHindi(target) },
                         )
                     }
@@ -252,15 +274,14 @@ fun BhashaLensScreen(viewModel: MainViewModel) {
 
 /** YouTube-style playback speed for Listen. Applies to Hindi and translations. */
 @Composable
-private fun SpeedBar(rate: Float, onRate: (Float) -> Unit, onStop: () -> Unit) {
+private fun SpeedBar(rate: Float, speaking: Boolean, onRate: (Float) -> Unit, onStop: () -> Unit) {
     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text(
-                "Listen speed: ${rateLabel(rate)}",
+                if (speaking) "Reading at ${rateLabel(rate)} — tap a speed to change it" else "Listen speed: ${rateLabel(rate)}",
                 style = MaterialTheme.typography.titleSmall,
                 modifier = Modifier.weight(1f),
             )
-            TextButton(onClick = onStop) { Text("Stop") }
         }
         Row(
             horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -280,8 +301,10 @@ private fun SpeedBar(rate: Float, onRate: (Float) -> Unit, onStop: () -> Unit) {
 @Composable
 private fun TranslationCard(
     result: TranslationResult,
+    speaking: Boolean,
     onCopy: () -> Unit,
     onListen: () -> Unit,
+    onStop: () -> Unit,
     onUseCorrected: () -> Unit,
 ) {
     Card(
@@ -308,9 +331,25 @@ private fun TranslationCard(
             }
             Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                 TextButton(onClick = onCopy) { Text("Copy") }
-                TextButton(onClick = onListen) { Text("Listen") }
+                TextButton(onClick = if (speaking) onStop else onListen) {
+                    Text(if (speaking) "■ Stop" else "Listen")
+                }
             }
         }
+    }
+}
+
+@Composable
+private fun StopReadingButton(onStop: () -> Unit, modifier: Modifier = Modifier) {
+    Button(
+        onClick = onStop,
+        colors = ButtonDefaults.buttonColors(
+            containerColor = MaterialTheme.colorScheme.error,
+            contentColor = MaterialTheme.colorScheme.onError,
+        ),
+        modifier = modifier.height(52.dp),
+    ) {
+        Text("■  Stop reading", style = MaterialTheme.typography.titleMedium)
     }
 }
 

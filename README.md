@@ -6,7 +6,7 @@ Android app that **reads Hindi from a screenshot or photo**, then (optionally) *
 
 1. **Get an image:** tap *Pick screenshot*, tap *Take photo*, or in Gallery tap **Share → BhashaLens**.
 2. **Read Hindi:** reading starts right away. The Hindi text appears in an editable box, so you can fix any wrong letter. You can also **Copy** it, **Listen** to it, or **Read again**.
-   - **Listen speed:** 0.5x, 0.75x, 1x, 1.25x, 1.5x or 2x, like YouTube. Changing the speed while it's reading restarts at the new speed. The app remembers your choice, and **Stop** ends reading.
+   - **Listen speed:** 0.5x, 0.75x, 1x, 1.25x, 1.5x or 2x, like YouTube. Changing the speed while it's reading restarts at the new speed. The app remembers your choice. While it's reading, a red **■ Stop reading** button stays at the bottom of the screen, and each **Listen** button turns into **■ Stop**.
 3. **Translate (optional):**
    - **Smart → English / Smart → Tamil (best):** Gemini gets the screenshot and the Hindi that was read. It fixes reading mistakes, translates naturally (straight from Hindi to Tamil, not via English), and adds a short **What it means** note. If its reading of the Hindi differs from yours, tap **Use this Hindi** to adopt it. This needs internet and a free Gemini API key (see below).
    - **Offline → English / Tamil (basic):** ML Kit on the phone. Each language pack (about 30 MB) downloads once, then works without internet. The **Line by line** switch is for lists, menus and signs.

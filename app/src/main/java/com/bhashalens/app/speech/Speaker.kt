@@ -2,6 +2,7 @@ package com.bhashalens.app.speech
 
 import android.content.Context
 import android.speech.tts.TextToSpeech
+import android.speech.tts.UtteranceProgressListener
 import java.util.Locale
 
 /** Read-aloud speeds, shown like YouTube's playback speed. 1.0 = normal. */
@@ -12,11 +13,38 @@ fun rateLabel(rate: Float): String {
     return "${text}x"
 }
 
-/** Reads Hindi, English or Tamil aloud with the phone's own text-to-speech voices. */
-class Speaker(context: Context) {
+/**
+ * Reads Hindi, English or Tamil aloud with the phone's own text-to-speech voices.
+ * [onSpeakingChanged] tells the screen when reading starts and stops, to show "Stop reading".
+ */
+class Speaker(context: Context, private val onSpeakingChanged: (Boolean) -> Unit = {}) {
     private var ready = false
+    @Volatile private var lastUtteranceId: String? = null
+    private var session = 0
+
     private val tts: TextToSpeech = TextToSpeech(context.applicationContext) { status ->
         ready = status == TextToSpeech.SUCCESS
+    }.apply {
+        setOnUtteranceProgressListener(object : UtteranceProgressListener() {
+            override fun onStart(utteranceId: String?) = onSpeakingChanged(true)
+
+            override fun onDone(utteranceId: String?) {
+                if (utteranceId == lastUtteranceId) onSpeakingChanged(false)
+            }
+
+            override fun onStop(utteranceId: String?, interrupted: Boolean) {
+                if (utteranceId == lastUtteranceId) onSpeakingChanged(false)
+            }
+
+            @Deprecated("Deprecated in Java")
+            override fun onError(utteranceId: String?) {
+                if (utteranceId == lastUtteranceId) onSpeakingChanged(false)
+            }
+
+            override fun onError(utteranceId: String?, errorCode: Int) {
+                if (utteranceId == lastUtteranceId) onSpeakingChanged(false)
+            }
+        })
     }
 
     private var lastText: String? = null
@@ -37,10 +65,14 @@ class Speaker(context: Context) {
         lastText = text
         lastLocale = locale
         val limit = (TextToSpeech.getMaxSpeechInputLength() - 1).coerceAtLeast(100)
-        text.chunked(limit).forEachIndexed { index, part ->
+        val parts = text.chunked(limit)
+        session += 1
+        lastUtteranceId = "bhashalens-$session-${parts.size - 1}"
+        parts.forEachIndexed { index, part ->
             val mode = if (index == 0) TextToSpeech.QUEUE_FLUSH else TextToSpeech.QUEUE_ADD
-            tts.speak(part, mode, null, "bhashalens-$index")
+            tts.speak(part, mode, null, "bhashalens-$session-$index")
         }
+        onSpeakingChanged(true)
         return null
     }
 
@@ -54,10 +86,13 @@ class Speaker(context: Context) {
     }
 
     fun stop() {
+        lastUtteranceId = null
         tts.stop()
+        onSpeakingChanged(false)
     }
 
     fun shutdown() {
+        lastUtteranceId = null
         tts.stop()
         tts.shutdown()
     }

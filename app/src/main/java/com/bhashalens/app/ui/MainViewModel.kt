@@ -57,13 +57,17 @@ data class UiState(
     val speechRate: Float = 1.0f,
     val hasApiKey: Boolean = false,
     val showSettings: Boolean = false,
+    /** True while the phone is reading aloud; shows the Stop reading button. */
+    val speaking: Boolean = false,
 )
 
 class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val reader = HindiReader()
     private val offline = HindiTranslator()
     private val gemini = GeminiTranslator()
-    private val speaker = Speaker(application)
+    private val speaker = Speaker(application) { speaking ->
+        _state.update { it.copy(speaking = speaking) }
+    }
     private val prefs = application.getSharedPreferences("settings", Context.MODE_PRIVATE)
 
     private val _state = MutableStateFlow(
