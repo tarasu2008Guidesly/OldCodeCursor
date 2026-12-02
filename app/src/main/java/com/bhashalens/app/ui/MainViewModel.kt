@@ -1,6 +1,7 @@
 package com.bhashalens.app.ui
 
 import android.app.Application
+import android.content.Context
 import android.graphics.Bitmap
 import android.net.Uri
 import androidx.core.content.FileProvider
@@ -8,6 +9,7 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.bhashalens.app.image.ImageLoader
 import com.bhashalens.app.ocr.HindiReader
+import com.bhashalens.app.speech.SPEECH_RATES
 import com.bhashalens.app.speech.Speaker
 import com.bhashalens.app.translate.HindiTranslator
 import com.bhashalens.app.translate.TargetLanguage
@@ -34,6 +36,8 @@ data class UiState(
     val hindi: String = "",
     val lineByLine: Boolean = false,
     val translations: Map<TargetLanguage, String> = emptyMap(),
+    /** Read-aloud speed: 0.5x … 2x, like YouTube. */
+    val speechRate: Float = 1.0f,
 )
 
 class MainViewModel(application: Application) : AndroidViewModel(application) {
@@ -41,7 +45,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val translator = HindiTranslator()
     private val speaker = Speaker(application)
 
-    private val _state = MutableStateFlow(UiState())
+    private val prefs = application.getSharedPreferences("settings", Context.MODE_PRIVATE)
+    private val _state = MutableStateFlow(
+        UiState(speechRate = prefs.getFloat(KEY_RATE, 1.0f).takeIf { it in SPEECH_RATES } ?: 1.0f),
+    )
     val state: StateFlow<UiState> = _state.asStateFlow()
 
     private var job: Job? = null
@@ -68,8 +75,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun onImage(uri: Uri) {
         job?.cancel()
         speaker.stop()
-        val keepLineByLine = _state.value.lineByLine
-        _state.value = UiState(busy = "Opening image…", lineByLine = keepLineByLine)
+        val previous = _state.value
+        _state.value = UiState(
+            busy = "Opening image…",
+            lineByLine = previous.lineByLine,
+            speechRate = previous.speechRate,
+        )
         job = viewModelScope.launch {
             try {
                 val app = getApplication<Application>()
@@ -172,9 +183,18 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         speak(_state.value.translations[target].orEmpty(), target.locale)
 
     private fun speak(text: String, locale: Locale) {
-        val problem = speaker.speak(text, locale)
+        val problem = speaker.speak(text, locale, _state.value.speechRate)
         if (problem != null) showMessage(problem)
     }
+
+    fun setSpeechRate(rate: Float) {
+        _state.update { it.copy(speechRate = rate) }
+        prefs.edit().putFloat(KEY_RATE, rate).apply()
+        val problem = speaker.changeRate(rate)
+        if (problem != null) showMessage(problem)
+    }
+
+    fun stopSpeaking() = speaker.stop()
 
     fun showMessage(message: String) {
         _state.update { it.copy(info = message) }
@@ -187,6 +207,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private fun describe(prefix: String, error: Throwable): String {
         val detail = error.message?.takeIf { it.isNotBlank() } ?: error.javaClass.simpleName
         return "$prefix: $detail"
+    }
+
+    private companion object {
+        const val KEY_RATE = "speech_rate"
     }
 
     override fun onCleared() {

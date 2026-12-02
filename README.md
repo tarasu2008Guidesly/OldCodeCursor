@@ -6,6 +6,7 @@ Android app that **reads Hindi from a screenshot or photo**, then (optionally) *
 
 1. **Get an image:** tap *Pick screenshot*, tap *Take photo*, or in Gallery tap **Share → BhashaLens**.
 2. **Read Hindi:** reading starts right away. The Hindi text appears in an editable box, so you can fix any wrong letter. You can also **Copy** it, **Listen** to it, or **Read again**.
+   - **Listen speed:** 0.5x, 0.75x, 1x, 1.25x, 1.5x or 2x, like YouTube. Changing the speed while it's reading restarts at the new speed. The app remembers your choice, and **Stop** ends reading.
 3. **Translate (optional):** tap **To English** or **To Tamil**.
    - The first time for each language, the phone downloads its language pack (about 30 MB, needs internet). After that, it works offline.
    - **Line by line** on: use it for lists, menus and signs. Off (the default): lines are joined back into sentences, which gives better translations of paragraphs.

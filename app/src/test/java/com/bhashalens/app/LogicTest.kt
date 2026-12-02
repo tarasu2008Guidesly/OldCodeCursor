@@ -3,6 +3,8 @@ package com.bhashalens.app
 import com.bhashalens.app.ocr.Devanagari
 import com.bhashalens.app.ocr.LineLayout
 import com.bhashalens.app.ocr.PlacedLine
+import com.bhashalens.app.speech.SPEECH_RATES
+import com.bhashalens.app.speech.rateLabel
 import com.bhashalens.app.translate.TextChunks
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -53,5 +55,10 @@ class LogicTest {
         val pieces = TextChunks.pieces(long)
         assertTrue(pieces.size > 1)
         assertTrue(pieces.all { it.length <= 900 })
+    }
+
+    @Test
+    fun speedLabelsLookLikeYouTube() {
+        assertEquals(listOf("0.5x", "0.75x", "1x", "1.25x", "1.5x", "2x"), SPEECH_RATES.map(::rateLabel))
     }
 }

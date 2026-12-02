@@ -20,6 +20,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
@@ -27,6 +28,7 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
@@ -47,6 +49,8 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.bhashalens.app.speech.SPEECH_RATES
+import com.bhashalens.app.speech.rateLabel
 import com.bhashalens.app.translate.TargetLanguage
 
 @Composable
@@ -148,6 +152,11 @@ fun BhashaLensScreen(viewModel: MainViewModel) {
                     ) { Text("Listen") }
                     TextButton(onClick = viewModel::readAgain, enabled = idle) { Text("Read again") }
                 }
+                SpeedBar(
+                    rate = state.speechRate,
+                    onRate = viewModel::setSpeechRate,
+                    onStop = viewModel::stopSpeaking,
+                )
 
                 HorizontalDivider()
                 Text("2. Translate (optional)", style = MaterialTheme.typography.titleLarge)
@@ -183,6 +192,33 @@ fun BhashaLensScreen(viewModel: MainViewModel) {
                         )
                     }
                 }
+            }
+        }
+    }
+}
+
+/** YouTube-style playback speed for Listen. Applies to Hindi and translations. */
+@Composable
+private fun SpeedBar(rate: Float, onRate: (Float) -> Unit, onStop: () -> Unit) {
+    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                "Listen speed: ${rateLabel(rate)}",
+                style = MaterialTheme.typography.titleSmall,
+                modifier = Modifier.weight(1f),
+            )
+            TextButton(onClick = onStop) { Text("Stop") }
+        }
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            modifier = Modifier.horizontalScroll(rememberScrollState()),
+        ) {
+            SPEECH_RATES.forEach { option ->
+                FilterChip(
+                    selected = option == rate,
+                    onClick = { onRate(option) },
+                    label = { Text(rateLabel(option)) },
+                )
             }
         }
     }
