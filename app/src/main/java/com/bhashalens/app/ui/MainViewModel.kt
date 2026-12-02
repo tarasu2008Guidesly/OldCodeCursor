@@ -11,6 +11,8 @@ import com.bhashalens.app.image.ImageLoader
 import com.bhashalens.app.ocr.HindiReader
 import com.bhashalens.app.speech.SPEECH_RATES
 import com.bhashalens.app.speech.Speaker
+import com.bhashalens.app.translate.GeminiException
+import com.bhashalens.app.translate.GeminiTranslator
 import com.bhashalens.app.translate.HindiTranslator
 import com.bhashalens.app.translate.TargetLanguage
 import kotlinx.coroutines.CancellationException
@@ -25,6 +27,21 @@ import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.Locale
 
+enum class Engine(val label: String) {
+    SMART("Smart · Gemini"),
+    OFFLINE("Offline"),
+}
+
+data class TranslationResult(
+    val target: TargetLanguage,
+    val engine: Engine,
+    val text: String,
+    /** Gemini's short explanation of what the text is about. */
+    val meaning: String = "",
+    /** Gemini's corrected reading of the Hindi, when it differs from the text box. */
+    val correctedHindi: String = "",
+)
+
 data class UiState(
     val preview: Bitmap? = null,
     /** Non-null while something is running; the text says what. */
@@ -35,19 +52,25 @@ data class UiState(
     val hasRead: Boolean = false,
     val hindi: String = "",
     val lineByLine: Boolean = false,
-    val translations: Map<TargetLanguage, String> = emptyMap(),
+    val translations: Map<TargetLanguage, TranslationResult> = emptyMap(),
     /** Read-aloud speed: 0.5x … 2x, like YouTube. */
     val speechRate: Float = 1.0f,
+    val hasApiKey: Boolean = false,
+    val showSettings: Boolean = false,
 )
 
 class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val reader = HindiReader()
-    private val translator = HindiTranslator()
+    private val offline = HindiTranslator()
+    private val gemini = GeminiTranslator()
     private val speaker = Speaker(application)
-
     private val prefs = application.getSharedPreferences("settings", Context.MODE_PRIVATE)
+
     private val _state = MutableStateFlow(
-        UiState(speechRate = prefs.getFloat(KEY_RATE, 1.0f).takeIf { it in SPEECH_RATES } ?: 1.0f),
+        UiState(
+            speechRate = prefs.getFloat(KEY_RATE, 1.0f).takeIf { it in SPEECH_RATES } ?: 1.0f,
+            hasApiKey = apiKey().isNotBlank(),
+        ),
     )
     val state: StateFlow<UiState> = _state.asStateFlow()
 
@@ -80,6 +103,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             busy = "Opening image…",
             lineByLine = previous.lineByLine,
             speechRate = previous.speechRate,
+            hasApiKey = previous.hasApiKey,
         )
         job = viewModelScope.launch {
             try {
@@ -132,7 +156,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
         val info = when {
             result.text.isBlank() ->
-                "No text was found. Use a sharper screenshot, or crop it to the Hindi part, and try again."
+                "No text was found on the phone. Try Smart translate (Gemini reads the image itself), or use a sharper screenshot."
             !result.hasHindi ->
                 "Text was found, but no Hindi (Devanagari) letters. Check that the image has Hindi text."
             else -> null
@@ -144,23 +168,97 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _state.update { it.copy(hindi = text, translations = emptyMap()) }
     }
 
+    /** Replace the text box with Gemini's corrected Hindi, keeping the translation that produced it. */
+    fun useCorrectedHindi(target: TargetLanguage) {
+        val corrected = _state.value.translations[target]?.correctedHindi.orEmpty()
+        if (corrected.isBlank()) return
+        _state.update { state ->
+            state.copy(
+                hindi = corrected,
+                translations = state.translations.filterValues { it.target == target }
+                    .mapValues { (_, value) -> value.copy(correctedHindi = "") },
+            )
+        }
+    }
+
     // ---- Step 2 (optional): translate ---------------------------------------------------
 
     fun setLineByLine(value: Boolean) {
-        _state.update { it.copy(lineByLine = value, translations = emptyMap()) }
+        _state.update { it.copy(lineByLine = value) }
     }
 
-    fun translate(target: TargetLanguage) {
+    /** Best quality: Gemini reads the screenshot + OCR text and translates with context. */
+    fun smartTranslate(target: TargetLanguage) {
+        val current = _state.value
+        if (current.busy != null) return
+        val key = apiKey()
+        if (key.isBlank()) {
+            _state.update {
+                it.copy(
+                    showSettings = true,
+                    info = "Smart translate needs your free Gemini API key. Paste it in Settings.",
+                )
+            }
+            return
+        }
+        val file = imageFile
+        val hindi = current.hindi.trim()
+        if (file == null && hindi.isEmpty()) return
+        job = viewModelScope.launch {
+            _state.update { it.copy(busy = "Preparing the image for Gemini…", error = null, info = null) }
+            try {
+                val result = withContext(Dispatchers.IO) {
+                    val jpeg = file?.let { ImageLoader.encodeForUpload(it) }
+                    gemini.translate(key, jpeg, hindi, target) { status ->
+                        _state.update { it.copy(busy = status) }
+                    }
+                }
+                if (result.translation.isBlank() && result.meaning.isBlank()) {
+                    throw GeminiException("Gemini found no Hindi text to translate.")
+                }
+                val corrected = result.correctedHindi
+                    .takeIf { it.isNotBlank() && normalize(it) != normalize(hindi) }
+                    .orEmpty()
+                val translation = TranslationResult(
+                    target = target,
+                    engine = Engine.SMART,
+                    text = result.translation,
+                    meaning = result.meaning,
+                    correctedHindi = corrected,
+                )
+                _state.update {
+                    it.copy(
+                        busy = null,
+                        // If the phone's reader found nothing, show Gemini's reading in the box.
+                        hindi = if (it.hindi.isBlank() && corrected.isNotBlank()) corrected else it.hindi,
+                        translations = it.translations + (target to translation),
+                    )
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: GeminiException) {
+                _state.update {
+                    it.copy(busy = null, error = e.message, showSettings = e.keyProblem || it.showSettings)
+                }
+            } catch (e: Throwable) {
+                _state.update { it.copy(busy = null, error = describe("Smart translate failed", e)) }
+            }
+        }
+    }
+
+    /** Basic on-phone translation (ML Kit). Works offline after a one-time download. */
+    fun offlineTranslate(target: TargetLanguage) {
         val current = _state.value
         val text = current.hindi.trim()
         if (text.isEmpty() || current.busy != null) return
         job = viewModelScope.launch {
             _state.update { it.copy(busy = "Preparing translation…", error = null, info = null) }
             try {
-                val translated = translator.translate(text, target, current.lineByLine) { status ->
+                val translated = offline.translate(text, target, current.lineByLine) { status ->
                     _state.update { it.copy(busy = status) }
                 }
-                _state.update { it.copy(busy = null, translations = it.translations + (target to translated)) }
+                val result = TranslationResult(target, Engine.OFFLINE, translated)
+                _state.update { it.copy(busy = null, translations = it.translations + (target to result)) }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Throwable) {
@@ -168,19 +266,48 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     it.copy(
                         busy = null,
                         error = describe("Could not translate to ${target.label}", e) +
-                            "\nThe first translation to each language needs internet to download its language pack (about 30 MB).",
+                            "\nThe first offline translation to each language needs internet to download its language pack (about 30 MB).",
                     )
                 }
             }
         }
     }
 
-    // ---- Extras ---------------------------------------------------------------------------
+    // ---- Settings -----------------------------------------------------------------------
+
+    fun apiKey(): String = prefs.getString(KEY_GEMINI, "").orEmpty()
+
+    fun openSettings() = _state.update { it.copy(showSettings = true) }
+
+    fun closeSettings() = _state.update { it.copy(showSettings = false) }
+
+    fun saveApiKey(key: String) {
+        val clean = key.trim()
+        prefs.edit().putString(KEY_GEMINI, clean).apply()
+        _state.update {
+            it.copy(
+                hasApiKey = clean.isNotBlank(),
+                showSettings = false,
+                error = null,
+                info = if (clean.isNotBlank()) "Gemini key saved on this phone. Smart translate is ready." else null,
+            )
+        }
+    }
+
+    fun removeApiKey() {
+        prefs.edit().remove(KEY_GEMINI).apply()
+        _state.update { it.copy(hasApiKey = false, showSettings = false, info = "Gemini key removed from this phone.") }
+    }
+
+    // ---- Read aloud ---------------------------------------------------------------------
 
     fun speakHindi() = speak(_state.value.hindi, Locale.forLanguageTag("hi-IN"))
 
-    fun speakTranslation(target: TargetLanguage) =
-        speak(_state.value.translations[target].orEmpty(), target.locale)
+    fun speakTranslation(target: TargetLanguage) {
+        val result = _state.value.translations[target] ?: return
+        val text = listOf(result.text, result.meaning).filter { it.isNotBlank() }.joinToString("\n\n")
+        speak(text, target.locale)
+    }
 
     private fun speak(text: String, locale: Locale) {
         val problem = speaker.speak(text, locale, _state.value.speechRate)
@@ -196,6 +323,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun stopSpeaking() = speaker.stop()
 
+    // ---- Messages -----------------------------------------------------------------------
+
     fun showMessage(message: String) {
         _state.update { it.copy(info = message) }
     }
@@ -209,14 +338,17 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         return "$prefix: $detail"
     }
 
+    private fun normalize(text: String) = text.filterNot { it.isWhitespace() }
+
     private companion object {
         const val KEY_RATE = "speech_rate"
+        const val KEY_GEMINI = "gemini_api_key"
     }
 
     override fun onCleared() {
         job?.cancel()
         reader.close()
-        translator.close()
+        offline.close()
         speaker.shutdown()
     }
 }

@@ -5,6 +5,7 @@ import com.bhashalens.app.ocr.LineLayout
 import com.bhashalens.app.ocr.PlacedLine
 import com.bhashalens.app.speech.SPEECH_RATES
 import com.bhashalens.app.speech.rateLabel
+import com.bhashalens.app.translate.GeminiText
 import com.bhashalens.app.translate.TextChunks
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -60,5 +61,12 @@ class LogicTest {
     @Test
     fun speedLabelsLookLikeYouTube() {
         assertEquals(listOf("0.5x", "0.75x", "1x", "1.25x", "1.5x", "2x"), SPEECH_RATES.map(::rateLabel))
+    }
+
+    @Test
+    fun geminiJsonIsExtractedFromFencedReply() {
+        val reply = "```json\n{\"hindi\": \"नमस्ते\", \"translation\": \"Hello\"}\n```"
+        assertEquals("{\"hindi\": \"नमस्ते\", \"translation\": \"Hello\"}", GeminiText.extractJson(reply))
+        assertEquals("{\"a\":1}", GeminiText.extractJson("Here you go: {\"a\":1} done"))
     }
 }

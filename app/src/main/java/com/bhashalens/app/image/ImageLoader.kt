@@ -65,6 +65,35 @@ object ImageLoader {
         return upright(file, decode(file, sample))
     }
 
+    /** JPEG for sending to Gemini: long side up to 2048 px keeps Hindi sharp and the upload small. */
+    fun encodeForUpload(file: File, maxSide: Int = 2048): ByteArray {
+        val (width, height) = bounds(file)
+        var sample = 1
+        while (max(width, height) / (sample * 2) >= maxSide) sample *= 2
+        val upright = upright(file, decode(file, sample))
+        val longSide = max(upright.width, upright.height)
+        val scaled = if (longSide > maxSide) {
+            val factor = maxSide.toFloat() / longSide
+            Bitmap.createScaledBitmap(
+                upright,
+                (upright.width * factor).roundToInt().coerceAtLeast(1),
+                (upright.height * factor).roundToInt().coerceAtLeast(1),
+                true,
+            )
+        } else {
+            upright
+        }
+        return try {
+            java.io.ByteArrayOutputStream().use { out ->
+                scaled.compress(Bitmap.CompressFormat.JPEG, 90, out)
+                out.toByteArray()
+            }
+        } finally {
+            if (scaled !== upright) scaled.recycle()
+            upright.recycle()
+        }
+    }
+
     private fun bounds(file: File): Pair<Int, Int> {
         val options = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         BitmapFactory.decodeFile(file.absolutePath, options)

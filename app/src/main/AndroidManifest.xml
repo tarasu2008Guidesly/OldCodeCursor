@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
-    <!-- Only used to download the Hindi/English/Tamil translation packs the first time. -->
+    <!-- Smart translate (Gemini) and the one-time offline translation pack downloads. -->
     <uses-permission android:name="android.permission.INTERNET" />
 
     <!-- No CAMERA permission on purpose: the photo is taken by the phone's camera app
@@ -14,6 +14,12 @@
         </intent>
         <intent>
             <action android:name="android.intent.action.TTS_SERVICE" />
+        </intent>
+        <!-- "Open in Google Translate" and the "Get a free key" link. -->
+        <package android:name="com.google.android.apps.translate" />
+        <intent>
+            <action android:name="android.intent.action.VIEW" />
+            <data android:scheme="https" />
         </intent>
     </queries>
 

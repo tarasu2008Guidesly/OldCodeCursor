@@ -4,6 +4,8 @@ import android.content.ActivityNotFoundException
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import android.content.Intent
+import android.net.Uri
 import android.os.Build
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -24,6 +26,7 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -40,6 +43,9 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -47,6 +53,8 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.bhashalens.app.speech.SPEECH_RATES
@@ -76,7 +84,14 @@ fun BhashaLensScreen(viewModel: MainViewModel) {
                 .padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            Text("BhashaLens", style = MaterialTheme.typography.headlineMedium)
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    "BhashaLens",
+                    style = MaterialTheme.typography.headlineMedium,
+                    modifier = Modifier.weight(1f),
+                )
+                TextButton(onClick = viewModel::openSettings) { Text("⚙ Settings") }
+            }
             Text(
                 "Read Hindi from a screenshot or photo. Then, if you need it, translate it to English or Tamil.",
                 style = MaterialTheme.typography.bodyMedium,
@@ -160,40 +175,78 @@ fun BhashaLensScreen(viewModel: MainViewModel) {
 
                 HorizontalDivider()
                 Text("2. Translate (optional)", style = MaterialTheme.typography.titleLarge)
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text("Line by line", style = MaterialTheme.typography.titleSmall)
-                        Text(
-                            "Turn on for lists, menus and signs. Leave off for sentences and paragraphs.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
+
+                Text("Smart translate (best)", style = MaterialTheme.typography.titleSmall)
+                Text(
+                    if (state.hasApiKey) {
+                        "Gemini reads the screenshot, fixes reading mistakes and translates naturally. Needs internet."
+                    } else {
+                        "Needs your free Gemini API key. Tap a button below or ⚙ Settings to add it."
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    TargetLanguage.entries.forEach { target ->
+                        Button(
+                            onClick = { viewModel.smartTranslate(target) },
+                            enabled = idle,
+                            modifier = Modifier.weight(1f),
+                        ) { Text("Smart → ${target.label}") }
                     }
+                }
+
+                Text("Offline translate (basic)", style = MaterialTheme.typography.titleSmall)
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        "Line by line (for lists, menus, signs)",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.weight(1f),
+                    )
                     Spacer(Modifier.width(8.dp))
                     Switch(checked = state.lineByLine, onCheckedChange = viewModel::setLineByLine, enabled = idle)
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     TargetLanguage.entries.forEach { target ->
                         FilledTonalButton(
-                            onClick = { viewModel.translate(target) },
+                            onClick = { viewModel.offlineTranslate(target) },
                             enabled = idle && state.hindi.isNotBlank(),
                             modifier = Modifier.weight(1f),
-                        ) { Text("To ${target.label}") }
+                        ) { Text("Offline → ${target.label}") }
                     }
                 }
+                OutlinedButton(
+                    onClick = { openGoogleTranslate(context, state.hindi) },
+                    enabled = state.hindi.isNotBlank(),
+                    modifier = Modifier.fillMaxWidth(),
+                ) { Text("Open in Google Translate app") }
 
                 TargetLanguage.entries.forEach { target ->
-                    state.translations[target]?.let { text ->
+                    state.translations[target]?.let { result ->
                         TranslationCard(
-                            language = target.label,
-                            text = text,
-                            onCopy = { copy(context, target.label, text) },
+                            result = result,
+                            onCopy = {
+                                val text = listOf(result.text, result.meaning).filter { it.isNotBlank() }.joinToString("\n\n")
+                                copy(context, target.label, text)
+                            },
                             onListen = { viewModel.speakTranslation(target) },
+                            onUseCorrected = { viewModel.useCorrectedHindi(target) },
                         )
                     }
                 }
             }
         }
+    }
+
+    if (state.showSettings) {
+        SettingsDialog(
+            currentKey = viewModel.apiKey(),
+            onSave = viewModel::saveApiKey,
+            onRemove = viewModel::removeApiKey,
+            onDismiss = viewModel::closeSettings,
+            onGetKey = { openUrl(context, "https://aistudio.google.com/apikey") },
+        )
     }
 }
 
@@ -226,19 +279,32 @@ private fun SpeedBar(rate: Float, onRate: (Float) -> Unit, onStop: () -> Unit) {
 
 @Composable
 private fun TranslationCard(
-    language: String,
-    text: String,
+    result: TranslationResult,
     onCopy: () -> Unit,
     onListen: () -> Unit,
+    onUseCorrected: () -> Unit,
 ) {
     Card(
         modifier = Modifier.fillMaxWidth(),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer),
     ) {
         Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text(language, style = MaterialTheme.typography.titleMedium)
+            Text("${result.target.label} · ${result.engine.label}", style = MaterialTheme.typography.titleMedium)
             SelectionContainer {
-                Text(text, style = MaterialTheme.typography.bodyLarge)
+                Text(result.text, style = MaterialTheme.typography.bodyLarge)
+            }
+            if (result.meaning.isNotBlank()) {
+                Text("What it means", style = MaterialTheme.typography.titleSmall)
+                SelectionContainer {
+                    Text(result.meaning, style = MaterialTheme.typography.bodyMedium)
+                }
+            }
+            if (result.correctedHindi.isNotBlank()) {
+                Text("Gemini read the Hindi a little differently:", style = MaterialTheme.typography.titleSmall)
+                SelectionContainer {
+                    Text(result.correctedHindi, style = MaterialTheme.typography.bodyMedium)
+                }
+                TextButton(onClick = onUseCorrected) { Text("Use this Hindi") }
             }
             Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                 TextButton(onClick = onCopy) { Text("Copy") }
@@ -246,6 +312,57 @@ private fun TranslationCard(
             }
         }
     }
+}
+
+@Composable
+private fun SettingsDialog(
+    currentKey: String,
+    onSave: (String) -> Unit,
+    onRemove: () -> Unit,
+    onDismiss: () -> Unit,
+    onGetKey: () -> Unit,
+) {
+    var key by rememberSaveable { mutableStateOf(currentKey) }
+    var visible by rememberSaveable { mutableStateOf(false) }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Gemini API key") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    "Smart translate uses Google Gemini's free tier. Get a free key at aistudio.google.com/apikey, " +
+                        "then paste it here. The key is saved only on this phone.",
+                    style = MaterialTheme.typography.bodyMedium,
+                )
+                Text(
+                    "Free tier note: Google may use what you send to improve its products, so avoid private documents.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                OutlinedTextField(
+                    value = key,
+                    onValueChange = { key = it.trim() },
+                    label = { Text("API key (starts with AIza…)") },
+                    singleLine = true,
+                    visualTransformation = if (visible) VisualTransformation.None else PasswordVisualTransformation(),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                Row {
+                    TextButton(onClick = { visible = !visible }) { Text(if (visible) "Hide key" else "Show key") }
+                    TextButton(onClick = onGetKey) { Text("Get a free key") }
+                }
+                if (currentKey.isNotBlank()) {
+                    TextButton(onClick = onRemove) { Text("Remove saved key") }
+                }
+            }
+        },
+        confirmButton = {
+            Button(onClick = { onSave(key) }, enabled = key.isNotBlank()) { Text("Save") }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("Cancel") }
+        },
+    )
 }
 
 @Composable
@@ -269,5 +386,33 @@ private fun copy(context: Context, label: String, text: String) {
     // Android 13+ shows its own "Copied" confirmation.
     if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
         Toast.makeText(context, "$label copied", Toast.LENGTH_SHORT).show()
+    }
+}
+
+/** Hands the Hindi to the Google Translate app, or the website if the app is not installed. */
+private fun openGoogleTranslate(context: Context, hindi: String) {
+    val app = Intent(Intent.ACTION_SEND).apply {
+        type = "text/plain"
+        putExtra(Intent.EXTRA_TEXT, hindi)
+        setPackage("com.google.android.apps.translate")
+    }
+    try {
+        context.startActivity(app)
+    } catch (_: ActivityNotFoundException) {
+        val web = Uri.parse("https://translate.google.com/").buildUpon()
+            .appendQueryParameter("sl", "hi")
+            .appendQueryParameter("tl", "en")
+            .appendQueryParameter("op", "translate")
+            .appendQueryParameter("text", hindi.take(4000))
+            .build()
+        openUrl(context, web.toString())
+    }
+}
+
+private fun openUrl(context: Context, url: String) {
+    try {
+        context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+    } catch (_: ActivityNotFoundException) {
+        Toast.makeText(context, "No browser found to open $url", Toast.LENGTH_LONG).show()
     }
 }

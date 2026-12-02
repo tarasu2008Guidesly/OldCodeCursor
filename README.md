@@ -7,9 +7,18 @@ Android app that **reads Hindi from a screenshot or photo**, then (optionally) *
 1. **Get an image:** tap *Pick screenshot*, tap *Take photo*, or in Gallery tap **Share → BhashaLens**.
 2. **Read Hindi:** reading starts right away. The Hindi text appears in an editable box, so you can fix any wrong letter. You can also **Copy** it, **Listen** to it, or **Read again**.
    - **Listen speed:** 0.5x, 0.75x, 1x, 1.25x, 1.5x or 2x, like YouTube. Changing the speed while it's reading restarts at the new speed. The app remembers your choice, and **Stop** ends reading.
-3. **Translate (optional):** tap **To English** or **To Tamil**.
-   - The first time for each language, the phone downloads its language pack (about 30 MB, needs internet). After that, it works offline.
-   - **Line by line** on: use it for lists, menus and signs. Off (the default): lines are joined back into sentences, which gives better translations of paragraphs.
+3. **Translate (optional):**
+   - **Smart → English / Smart → Tamil (best):** Gemini gets the screenshot and the Hindi that was read. It fixes reading mistakes, translates naturally (straight from Hindi to Tamil, not via English), and adds a short **What it means** note. If its reading of the Hindi differs from yours, tap **Use this Hindi** to adopt it. This needs internet and a free Gemini API key (see below).
+   - **Offline → English / Tamil (basic):** ML Kit on the phone. Each language pack (about 30 MB) downloads once, then works without internet. The **Line by line** switch is for lists, menus and signs.
+   - **Open in Google Translate app:** sends the Hindi text to Google Translate, or to its website if the app isn't installed.
+
+## Gemini API key (free)
+
+1. Open https://aistudio.google.com/apikey and sign in with Google.
+2. Tap **Create API key** and copy it. It starts with `AIza…`.
+3. In the app, open **⚙ Settings**, paste the key and tap **Save**. The key is stored only on the phone and isn't built into the APK.
+
+The free tier has daily limits. If you go over them, the app tells you to wait, or to use Offline or Google Translate instead. On the free tier, Google may use what you send to improve its products, so avoid private documents.
 
 ## What changed from v1 (why v1 didn't work)
 
