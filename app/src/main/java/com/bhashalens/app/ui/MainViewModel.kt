@@ -59,6 +59,10 @@ data class UiState(
     val showSettings: Boolean = false,
     /** True while the phone is reading aloud; shows the Stop reading button. */
     val speaking: Boolean = false,
+    /** Who read the Hindi in the text box: the phone's reader or Gemini. */
+    val readBy: String = "",
+    /** Settings: read every new image with Gemini (best for handwriting / notebooks). */
+    val autoGeminiRead: Boolean = false,
 )
 
 class MainViewModel(application: Application) : AndroidViewModel(application) {
@@ -74,6 +78,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         UiState(
             speechRate = prefs.getFloat(KEY_RATE, 1.0f).takeIf { it in SPEECH_RATES } ?: 1.0f,
             hasApiKey = apiKey().isNotBlank(),
+            autoGeminiRead = prefs.getBoolean(KEY_AUTO_GEMINI_READ, false),
         ),
     )
     val state: StateFlow<UiState> = _state.asStateFlow()
@@ -108,6 +113,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             lineByLine = previous.lineByLine,
             speechRate = previous.speechRate,
             hasApiKey = previous.hasApiKey,
+            autoGeminiRead = previous.autoGeminiRead,
         )
         job = viewModelScope.launch {
             try {
@@ -123,7 +129,22 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 imageFile = file
                 val preview = withContext(Dispatchers.IO) { ImageLoader.decodePreview(file) }
                 _state.update { it.copy(preview = preview) }
-                readHindi(file)
+                val key = apiKey()
+                if (_state.value.autoGeminiRead && key.isNotBlank()) {
+                    try {
+                        readHindiWithGemini(file, key)
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Throwable) {
+                        // Gemini unavailable (no internet, limit reached…): fall back to the phone's reader.
+                        readHindi(file)
+                        _state.update {
+                            it.copy(info = "Gemini could not read it (${e.message ?: "error"}), so the phone's reader was used.")
+                        }
+                    }
+                } else {
+                    readHindi(file)
+                }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Throwable) {
@@ -165,7 +186,58 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 "Text was found, but no Hindi (Devanagari) letters. Check that the image has Hindi text."
             else -> null
         }
-        _state.update { it.copy(busy = null, hasRead = true, hindi = result.text, info = info) }
+        _state.update { it.copy(busy = null, hasRead = true, hindi = result.text, info = info, readBy = "Phone") }
+    }
+
+    /** Button: read the exact Hindi letters with Gemini (handwriting, notebook pages, blurry text). */
+    fun readWithGemini() {
+        val file = imageFile ?: return
+        if (_state.value.busy != null) return
+        val key = apiKey()
+        if (key.isBlank()) {
+            _state.update {
+                it.copy(showSettings = true, info = "Reading with Gemini needs your free Gemini API key. Paste it in Settings.")
+            }
+            return
+        }
+        job = viewModelScope.launch {
+            try {
+                readHindiWithGemini(file, key)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: GeminiException) {
+                _state.update {
+                    it.copy(busy = null, error = e.message, showSettings = e.keyProblem || it.showSettings)
+                }
+            } catch (e: Throwable) {
+                _state.update { it.copy(busy = null, error = describe("Gemini could not read the text", e)) }
+            }
+        }
+    }
+
+    private suspend fun readHindiWithGemini(file: File, key: String) {
+        _state.update {
+            it.copy(busy = "Preparing the image for Gemini…", error = null, info = null, translations = emptyMap())
+        }
+        val text = withContext(Dispatchers.IO) {
+            // Larger upload than for translation: handwriting needs the detail.
+            val jpeg = ImageLoader.encodeForUpload(file, maxSide = 3072)
+            gemini.readHindi(key, jpeg) { status -> _state.update { it.copy(busy = status) } }
+        }
+        _state.update {
+            it.copy(
+                busy = null,
+                hasRead = true,
+                hindi = text,
+                readBy = "Gemini",
+                info = if (text.isBlank()) "Gemini found no Hindi text in this image." else null,
+            )
+        }
+    }
+
+    fun setAutoGeminiRead(value: Boolean) {
+        prefs.edit().putBoolean(KEY_AUTO_GEMINI_READ, value).apply()
+        _state.update { it.copy(autoGeminiRead = value) }
     }
 
     fun onHindiEdited(text: String) {
@@ -347,6 +419,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private companion object {
         const val KEY_RATE = "speech_rate"
         const val KEY_GEMINI = "gemini_api_key"
+        const val KEY_AUTO_GEMINI_READ = "auto_gemini_read"
     }
 
     override fun onCleared() {

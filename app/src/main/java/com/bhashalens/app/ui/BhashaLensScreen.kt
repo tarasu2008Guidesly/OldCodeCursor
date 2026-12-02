@@ -167,6 +167,17 @@ fun BhashaLensScreen(viewModel: MainViewModel) {
             if (state.hasRead) {
                 HorizontalDivider()
                 Text("1. Hindi text", style = MaterialTheme.typography.titleLarge)
+                if (state.readBy.isNotBlank()) {
+                    Text(
+                        if (state.readBy == "Gemini") {
+                            "Read by Gemini from the image."
+                        } else {
+                            "Read by the phone. For handwriting or notebook pages, use Read with Gemini below."
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
                 OutlinedTextField(
                     value = state.hindi,
                     onValueChange = viewModel::onHindiEdited,
@@ -186,6 +197,11 @@ fun BhashaLensScreen(viewModel: MainViewModel) {
                     ) { Text(if (state.speaking) "■ Stop" else "Listen") }
                     TextButton(onClick = viewModel::readAgain, enabled = idle) { Text("Read again") }
                 }
+                FilledTonalButton(
+                    onClick = viewModel::readWithGemini,
+                    enabled = idle && state.preview != null,
+                    modifier = Modifier.fillMaxWidth(),
+                ) { Text("✨ Read with Gemini (handwriting / notebook)") }
                 SpeedBar(
                     rate = state.speechRate,
                     speaking = state.speaking,
@@ -264,6 +280,8 @@ fun BhashaLensScreen(viewModel: MainViewModel) {
     if (state.showSettings) {
         SettingsDialog(
             currentKey = viewModel.apiKey(),
+            autoRead = state.autoGeminiRead,
+            onAutoRead = viewModel::setAutoGeminiRead,
             onSave = viewModel::saveApiKey,
             onRemove = viewModel::removeApiKey,
             onDismiss = viewModel::closeSettings,
@@ -356,6 +374,8 @@ private fun StopReadingButton(onStop: () -> Unit, modifier: Modifier = Modifier)
 @Composable
 private fun SettingsDialog(
     currentKey: String,
+    autoRead: Boolean,
+    onAutoRead: (Boolean) -> Unit,
     onSave: (String) -> Unit,
     onRemove: () -> Unit,
     onDismiss: () -> Unit,
@@ -369,7 +389,7 @@ private fun SettingsDialog(
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(
-                    "Smart translate uses Google Gemini's free tier. Get a free key at aistudio.google.com/apikey, " +
+                    "Smart translate and Read with Gemini use Google Gemini's free tier. Get a free key at aistudio.google.com/apikey, " +
                         "then paste it here. The key is saved only on this phone.",
                     style = MaterialTheme.typography.bodyMedium,
                 )
@@ -392,6 +412,20 @@ private fun SettingsDialog(
                 }
                 if (currentKey.isNotBlank()) {
                     TextButton(onClick = onRemove) { Text("Remove saved key") }
+                }
+                HorizontalDivider()
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("Always read Hindi with Gemini", style = MaterialTheme.typography.titleSmall)
+                        Text(
+                            "Best for handwriting and notebook pages. Uses internet and your free daily limit. " +
+                                "If Gemini can't be reached, the phone's reader is used instead.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    Spacer(Modifier.width(8.dp))
+                    Switch(checked = autoRead, onCheckedChange = onAutoRead)
                 }
             }
         },

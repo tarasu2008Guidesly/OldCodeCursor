@@ -37,10 +37,46 @@ class GeminiTranslator {
         target: TargetLanguage,
         onStatus: (String) -> Unit,
     ): SmartTranslation {
-        val body = requestBody(imageJpeg, hindi, target).toString()
+        val json = generate(
+            apiKey = apiKey,
+            prompt = prompt(hindi, target, imageJpeg != null),
+            imageJpeg = imageJpeg,
+            firstStatus = "Gemini is reading and translating to ${target.label}…",
+            onStatus = onStatus,
+        )
+        return SmartTranslation(
+            correctedHindi = json.optString("hindi").trim(),
+            translation = json.optString("translation").trim(),
+            meaning = json.optString("meaning").trim(),
+        )
+    }
+
+    /**
+     * Reads the exact Hindi letters from the image, including handwriting
+     * (notebook pages, notes, forms) where the on-phone reader struggles. No translation.
+     */
+    fun readHindi(apiKey: String, imageJpeg: ByteArray, onStatus: (String) -> Unit): String {
+        val json = generate(
+            apiKey = apiKey,
+            prompt = READ_PROMPT,
+            imageJpeg = imageJpeg,
+            firstStatus = "Gemini is reading the Hindi letters…",
+            onStatus = onStatus,
+        )
+        return json.optString("hindi").trim()
+    }
+
+    private fun generate(
+        apiKey: String,
+        prompt: String,
+        imageJpeg: ByteArray?,
+        firstStatus: String,
+        onStatus: (String) -> Unit,
+    ): JSONObject {
+        val body = requestBody(prompt, imageJpeg).toString()
         var lastError: GeminiException? = null
         for ((index, model) in models.withIndex()) {
-            onStatus(if (index == 0) "Gemini is reading and translating to ${target.label}…" else "Trying another Gemini model…")
+            onStatus(if (index == 0) firstStatus else "Trying another Gemini model…")
             try {
                 return parse(call(apiKey, model, body))
             } catch (e: RetryableException) {
@@ -99,8 +135,8 @@ class GeminiTranslator {
         }
     }
 
-    private fun requestBody(imageJpeg: ByteArray?, hindi: String, target: TargetLanguage): JSONObject {
-        val parts = JSONArray().put(JSONObject().put("text", prompt(hindi, target, imageJpeg != null)))
+    private fun requestBody(prompt: String, imageJpeg: ByteArray?): JSONObject {
+        val parts = JSONArray().put(JSONObject().put("text", prompt))
         if (imageJpeg != null) {
             parts.put(
                 JSONObject().put(
@@ -121,7 +157,7 @@ class GeminiTranslator {
             )
     }
 
-    private fun parse(response: String): SmartTranslation {
+    private fun parse(response: String): JSONObject {
         val root = JSONObject(response)
         val candidates = root.optJSONArray("candidates")
         if (candidates == null || candidates.length() == 0) {
@@ -144,17 +180,12 @@ class GeminiTranslator {
             val reason = candidate.optString("finishReason")
             throw GeminiException("Gemini returned an empty answer${if (reason.isNotBlank()) " ($reason)" else ""}.")
         }
-        val json = try {
+        return try {
             JSONObject(GeminiText.extractJson(text))
         } catch (e: Exception) {
-            // Not JSON: show whatever it wrote as the translation rather than failing.
-            return SmartTranslation(correctedHindi = "", translation = text.trim(), meaning = "")
+            // Not JSON: keep whatever it wrote rather than failing.
+            JSONObject().put("hindi", text.trim()).put("translation", text.trim())
         }
-        return SmartTranslation(
-            correctedHindi = json.optString("hindi").trim(),
-            translation = json.optString("translation").trim(),
-            meaning = json.optString("meaning").trim(),
-        )
     }
 
     private fun prompt(hindi: String, target: TargetLanguage, hasImage: Boolean): String {
@@ -163,7 +194,7 @@ class GeminiTranslator {
             TargetLanguage.TAMIL -> "Tamil (தமிழ், written in Tamil script)"
         }
         val source = if (hasImage) {
-            "The attached image is a phone screenshot or photo containing Hindi text. " +
+            "The attached image is a phone screenshot or photo containing Hindi text (printed or handwritten). " +
                 "Below is the text an on-phone OCR read from it. The OCR may have mistakes; the user may also have corrected it."
         } else {
             "Below is Hindi text read from a phone screenshot by OCR. It may contain recognition mistakes."
@@ -188,6 +219,22 @@ class GeminiTranslator {
         """.trimIndent()
     }
 }
+
+private val READ_PROMPT = """
+    The attached image is a photo or screenshot that contains Hindi (Devanagari) text.
+    It may be HANDWRITTEN, for example a notebook page, notes, a letter or a form, or it may be printed.
+
+    Transcribe the Hindi text exactly, letter by letter:
+    - Write exactly what is written. Do not translate, summarise, correct grammar or "improve" spelling.
+    - Get every matra, halant (्), nukta (़), anusvara (ं), chandrabindu (ँ) and conjunct right.
+    - Keep the original line breaks and reading order (top to bottom, left to right). Put a blank line between separate paragraphs, notes or columns.
+    - Keep numbers, dates, amounts, names and any English words exactly as written.
+    - Leave out phone UI such as the clock, battery and app buttons, and ruled lines or doodles.
+    - If a word cannot be read at all, write [?] in its place. Do not guess whole sentences.
+
+    Reply with only this JSON object and nothing else:
+    {"hindi": "..."}
+""".trimIndent()
 
 /** Pure helpers (unit-tested). */
 object GeminiText {
