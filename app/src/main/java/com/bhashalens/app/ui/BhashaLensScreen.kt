@@ -292,7 +292,6 @@ fun BhashaLensScreen(viewModel: MainViewModel) {
                             speaking = state.speaking,
                             onListen = { viewModel.speakTranslation(target) },
                             onStop = viewModel::stopSpeaking,
-                            onUseCorrected = { viewModel.useCorrectedHindi(target) },
                         )
                     }
                 }
@@ -357,7 +356,6 @@ private fun TranslationCard(
     onCopy: () -> Unit,
     onListen: () -> Unit,
     onStop: () -> Unit,
-    onUseCorrected: () -> Unit,
 ) {
     Card(
         modifier = Modifier.fillMaxWidth(),
@@ -373,13 +371,6 @@ private fun TranslationCard(
                 SelectionContainer {
                     Text(result.meaning, style = MaterialTheme.typography.bodyMedium)
                 }
-            }
-            if (result.correctedHindi.isNotBlank()) {
-                Text("Gemini read the Hindi a little differently:", style = MaterialTheme.typography.titleSmall)
-                SelectionContainer {
-                    Text(result.correctedHindi, style = MaterialTheme.typography.bodyMedium)
-                }
-                TextButton(onClick = onUseCorrected) { Text("Use this Hindi") }
             }
             Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                 TextButton(onClick = onCopy) { Text("Copy") }

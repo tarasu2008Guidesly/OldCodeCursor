@@ -97,6 +97,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     /** The image as picked / shared / photographed. */
     private var originalFile: File? = null
     private var cameraFile: File? = null
+    /** True after the user types in the Hindi box; Gemini then won't overwrite their corrections. */
+    private var userEditedHindi = false
 
     // ---- Step 0: get an image ----------------------------------------------------------
 
@@ -140,6 +142,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 }
                 originalFile = file
                 imageFile = file
+                userEditedHindi = false
                 val preview = withContext(Dispatchers.IO) { ImageLoader.decodePreview(file) }
                 _state.update { it.copy(preview = preview) }
                 readImage(file)
@@ -153,23 +156,29 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     // ---- Step 1: read the Hindi ---------------------------------------------------------
 
-    /** Reads with Gemini when "Always read with Gemini" is on, else with the phone. */
+    /**
+     * Phone reading first (fast, offline). Then, with a key and "Always read with Gemini" on,
+     * Gemini reads + translates in ONE call and its corrected Hindi fills the box automatically
+     * (the English translation from the same call is kept, so Smart → English is instant).
+     */
     private suspend fun readImage(file: File) {
+        readHindi(file)
         val key = apiKey()
         if (_state.value.autoGeminiRead && key.isNotBlank()) {
             try {
-                readHindiWithGemini(file, key)
+                geminiReadAndTranslate(file, key, TargetLanguage.ENGLISH, replaceHindi = true)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Throwable) {
-                // Gemini unavailable (no internet, limit reached…): fall back to the phone's reader.
-                readHindi(file)
+                // Gemini unavailable (no internet, limit reached…): keep the phone's reading.
                 _state.update {
-                    it.copy(info = "Gemini could not read it (${e.message ?: "error"}), so the phone's reader was used.")
+                    it.copy(
+                        busy = null,
+                        info = "Gemini could not read it (${e.message ?: "error"}). Showing the phone's reading; " +
+                            "tap Read with Gemini to try again.",
+                    )
                 }
             }
-        } else {
-            readHindi(file)
         }
     }
 
@@ -276,7 +285,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    /** Button: read the exact Hindi letters with Gemini (handwriting, notebook pages, blurry text). */
+    /** Button: Gemini reads the image (handwriting, notebook pages, dim photos) and fills the Hindi box. */
     fun readWithGemini() {
         val file = imageFile ?: return
         if (_state.value.busy != null) return
@@ -289,7 +298,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
         job = viewModelScope.launch {
             try {
-                readHindiWithGemini(file, key)
+                geminiReadAndTranslate(file, key, TargetLanguage.ENGLISH, replaceHindi = true)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: GeminiException) {
@@ -302,29 +311,60 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    private suspend fun readHindiWithGemini(file: File, key: String) {
-        _state.update {
-            it.copy(busy = "Preparing the image for Gemini…", error = null, info = null, translations = emptyMap())
+    /**
+     * The one Gemini call that works best for handwriting: read the page AND translate it.
+     * Translating forces Gemini to understand each word, so its Hindi comes out right.
+     * [replaceHindi]: put Gemini's Hindi in the box (always, unless the user typed corrections).
+     */
+    private suspend fun geminiReadAndTranslate(
+        file: File?,
+        key: String,
+        target: TargetLanguage,
+        replaceHindi: Boolean,
+    ) {
+        val hint = _state.value.hindi.trim()
+        _state.update { it.copy(busy = "Preparing the image for Gemini…", error = null, info = null) }
+        val result = withContext(Dispatchers.IO) {
+            val images = if (file == null) {
+                emptyList()
+            } else {
+                // Original (sharp) + cleaned-up copy (shadows removed) for dim notebook photos.
+                listOf(
+                    ImageLoader.encodeForUpload(file, maxSide = 2560),
+                    ImageLoader.encodeEnhancedForUpload(file, maxSide = 2048),
+                )
+            }
+            gemini.translate(key, images, hint, target, _state.value.hindiOnly) { status ->
+                _state.update { it.copy(busy = status) }
+            }
         }
-        val raw = withContext(Dispatchers.IO) {
-            // Original at high resolution (handwriting needs detail) + a cleaned-up copy for low light.
-            val images = listOf(
-                ImageLoader.encodeForUpload(file, maxSide = 3072),
-                ImageLoader.encodeEnhancedForUpload(file),
-            )
-            gemini.readHindi(key, images, _state.value.hindiOnly) { status -> _state.update { it.copy(busy = status) } }
+        if (result.translation.isBlank() && result.meaning.isBlank() && result.correctedHindi.isBlank()) {
+            throw GeminiException("Gemini found no Hindi text in this image.")
         }
-        val text = if (_state.value.hindiOnly) HindiCleanup.clean(raw.hindi) else raw.hindi
-        _state.update {
-            it.copy(
+        val geminiHindi = if (_state.value.hindiOnly) HindiCleanup.clean(result.correctedHindi) else result.correctedHindi
+        val translation = TranslationResult(
+            target = target,
+            engine = Engine.SMART,
+            text = result.translation,
+            meaning = result.meaning,
+        )
+        _state.update { state ->
+            val useGemini = geminiHindi.isNotBlank() && (replaceHindi || !userEditedHindi || state.hindi.isBlank())
+            state.copy(
                 busy = null,
                 hasRead = true,
-                hindi = text,
-                readBy = "Gemini" + if (raw.model.isNotBlank()) " (${raw.model})" else "",
-                spellingNotes = raw.notes,
-                info = if (text.isBlank()) "Gemini found no Hindi text in this image." else null,
+                hindi = if (useGemini) geminiHindi else state.hindi,
+                readBy = if (useGemini) "Gemini" else state.readBy,
+                spellingNotes = if (useGemini) result.notes else state.spellingNotes,
+                // A new Hindi text makes older translations stale; keep only this one then.
+                translations = if (useGemini && normalize(geminiHindi) != normalize(state.hindi)) {
+                    mapOf(target to translation)
+                } else {
+                    state.translations + (target to translation)
+                },
             )
         }
+        if (replaceHindi) userEditedHindi = false
     }
 
     fun setHindiOnly(value: Boolean) {
@@ -338,20 +378,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun onHindiEdited(text: String) {
+        userEditedHindi = true
         _state.update { it.copy(hindi = text, translations = emptyMap()) }
-    }
-
-    /** Replace the text box with Gemini's corrected Hindi, keeping the translation that produced it. */
-    fun useCorrectedHindi(target: TargetLanguage) {
-        val corrected = _state.value.translations[target]?.correctedHindi.orEmpty()
-        if (corrected.isBlank()) return
-        _state.update { state ->
-            state.copy(
-                hindi = corrected,
-                translations = state.translations.filterValues { it.target == target }
-                    .mapValues { (_, value) -> value.copy(correctedHindi = "") },
-            )
-        }
     }
 
     // ---- Step 2 (optional): translate ---------------------------------------------------
@@ -360,7 +388,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _state.update { it.copy(lineByLine = value) }
     }
 
-    /** Best quality: Gemini reads the screenshot + OCR text and translates with context. */
+    /**
+     * Best quality: Gemini reads the screenshot and translates with context.
+     * Its corrected Hindi also replaces the box, unless you typed your own corrections there.
+     */
     fun smartTranslate(target: TargetLanguage) {
         val current = _state.value
         if (current.busy != null) return
@@ -374,43 +405,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             }
             return
         }
+        // Already translated by the automatic Gemini reading: nothing to do.
+        if (current.translations[target]?.engine == Engine.SMART) return
         val file = imageFile
-        val hindi = current.hindi.trim()
-        if (file == null && hindi.isEmpty()) return
+        if (file == null && current.hindi.isBlank()) return
         job = viewModelScope.launch {
-            _state.update { it.copy(busy = "Preparing the image for Gemini…", error = null, info = null) }
             try {
-                val result = withContext(Dispatchers.IO) {
-                    val images = if (file == null) {
-                        emptyList()
-                    } else {
-                        listOf(ImageLoader.encodeForUpload(file), ImageLoader.encodeEnhancedForUpload(file, maxSide = 2048))
-                    }
-                    gemini.translate(key, images, hindi, target) { status ->
-                        _state.update { it.copy(busy = status) }
-                    }
-                }
-                if (result.translation.isBlank() && result.meaning.isBlank()) {
-                    throw GeminiException("Gemini found no Hindi text to translate.")
-                }
-                val corrected = result.correctedHindi
-                    .takeIf { it.isNotBlank() && normalize(it) != normalize(hindi) }
-                    .orEmpty()
-                val translation = TranslationResult(
-                    target = target,
-                    engine = Engine.SMART,
-                    text = result.translation,
-                    meaning = result.meaning,
-                    correctedHindi = corrected,
-                )
-                _state.update {
-                    it.copy(
-                        busy = null,
-                        // If the phone's reader found nothing, show Gemini's reading in the box.
-                        hindi = if (it.hindi.isBlank() && corrected.isNotBlank()) corrected else it.hindi,
-                        translations = it.translations + (target to translation),
-                    )
-                }
+                geminiReadAndTranslate(file, key, target, replaceHindi = false)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: GeminiException) {

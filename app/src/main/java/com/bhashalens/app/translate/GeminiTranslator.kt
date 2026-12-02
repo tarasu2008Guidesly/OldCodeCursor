@@ -14,6 +14,8 @@ data class SmartTranslation(
     val correctedHindi: String,
     val translation: String,
     val meaning: String,
+    /** Spelling check: where the writer's spelling differs from the standard word. */
+    val notes: String = "",
 )
 
 /** Gemini's reading of the Hindi on the page. */
@@ -63,12 +65,13 @@ class GeminiTranslator {
         images: List<ByteArray>,
         hindi: String,
         target: TargetLanguage,
+        hindiOnly: Boolean,
         onStatus: (String) -> Unit,
     ): SmartTranslation {
         val json = generate(
             apiKey = apiKey,
             models = translateModels,
-            prompt = prompt(hindi, target, images.size),
+            prompt = prompt(hindi, target, images.size, hindiOnly),
             images = images,
             firstStatus = "Gemini is reading and translating to ${target.label}…",
             onStatus = onStatus,
@@ -77,6 +80,7 @@ class GeminiTranslator {
             correctedHindi = json.optString("hindi").trim(),
             translation = json.optString("translation").trim(),
             meaning = json.optString("meaning").trim(),
+            notes = notesOf(json),
         )
     }
 
@@ -100,14 +104,21 @@ class GeminiTranslator {
             firstStatus = "Gemini Pro is reading the handwriting… (can take up to a minute)",
             onStatus = onStatus,
         )
-        val notes = json.optJSONArray("spelling_notes")?.let { array ->
-            (0 until array.length()).joinToString("\n") { "• " + array.optString(it).trim() }
-        } ?: json.optString("spelling_notes").trim()
         return GeminiReading(
             hindi = json.optString("hindi").trim(),
-            notes = notes.trim().takeUnless { it == "•" }.orEmpty(),
+            notes = notesOf(json),
             model = usedModel.removePrefix("gemini-"),
         )
+    }
+
+    private fun notesOf(json: JSONObject): String {
+        val array = json.optJSONArray("spelling_notes")
+        val items = if (array != null) {
+            (0 until array.length()).map { array.optString(it).trim() }
+        } else {
+            listOf(json.optString("spelling_notes").trim())
+        }
+        return items.filter { it.isNotBlank() }.joinToString("\n") { "• $it" }
     }
 
     private fun generate(
@@ -241,7 +252,13 @@ class GeminiTranslator {
         }
     }
 
-    private fun prompt(hindi: String, target: TargetLanguage, imageCount: Int): String {
+    private fun prompt(hindi: String, target: TargetLanguage, imageCount: Int, hindiOnly: Boolean): String {
+        val hindiRule = if (hindiOnly) {
+            " Write ONLY Hindi words: leave out all numbers (31 and ३१), English and other languages. " +
+                "For a table or list, put the Hindi word(s) of each row on its own line."
+        } else {
+            " Keep numbers, dates and names exactly; for a table or list keep one row per line."
+        }
         val language = when (target) {
             TargetLanguage.ENGLISH -> "English"
             TargetLanguage.TAMIL -> "Tamil (தமிழ், written in Tamil script)"
@@ -274,13 +291,15 @@ class GeminiTranslator {
             read tables row by row and use the standard Hindi words the writer meant.
 
             Do these three things:
-            1. "hindi": the Hindi text as it really appears${if (imageCount > 0) " in the image" else ""}, with OCR mistakes fixed. Keep the line breaks and order. Keep numbers, dates and names exactly. For unclear handwriting, choose the real Hindi word that fits the context; write [?] only if a word truly cannot be read.
+            1. "hindi": the Hindi text as it really appears${if (imageCount > 0) " in the image" else ""}, with OCR mistakes fixed, in standard spelling. Keep the line breaks and order.$hindiRule For unclear handwriting, choose the real Hindi word that fits the context (in a counting list, the correct number word for that row); write [?] only if a word truly cannot be read.
             2. "translation": a faithful, natural translation of that Hindi text into $language. Translate meaning, not word by word, and keep the same line and paragraph structure. Keep numbers, dates, amounts and names exactly. Do not add or leave out information. Do not translate or mention the ignored content.${if (target == TargetLanguage.TAMIL) " Translate directly from Hindi to Tamil; do not go through English." else ""}
             3. "meaning": in $language, one or two short sentences saying what this text is about and what (if anything) it asks the reader to do. If it is about medicine, health, law, police, banking or government, also say to confirm it with a pharmacist, doctor, the bank or the issuing office.
 
             If there is no Hindi text, set "hindi" and "translation" to "" and explain in "meaning".
+            4. "spelling_notes": for each word where the writer's spelling on the page differs from the standard word you wrote in "hindi", one short item "लिखा: <as written> → सही: <standard>". Empty list if none.
+
             Reply with only this JSON object and nothing else:
-            {"hindi": "...", "translation": "...", "meaning": "..."}
+            {"hindi": "...", "translation": "...", "meaning": "...", "spelling_notes": ["..."]}
         """.trimIndent()
     }
 }
