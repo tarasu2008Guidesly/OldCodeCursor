@@ -16,7 +16,12 @@ data class SmartTranslation(
     val meaning: String,
 )
 
-class GeminiException(message: String, val keyProblem: Boolean = false) : IOException(message)
+class GeminiException(
+    message: String,
+    val keyProblem: Boolean = false,
+    /** The key itself is wrong (not just "this model is not allowed"). */
+    val invalidKey: Boolean = false,
+) : IOException(message)
 
 /**
  * "Smart translate" with the Gemini API (free tier key from Google AI Studio).
@@ -26,21 +31,36 @@ class GeminiException(message: String, val keyProblem: Boolean = false) : IOExce
  * one-line meaning. Blocking call: run it on Dispatchers.IO.
  */
 class GeminiTranslator {
-    // "-latest" aliases follow Google's current Flash models, so the app keeps working
-    // when model versions change. Later entries are fallbacks when one is busy or missing.
-    private val models = listOf("gemini-flash-latest", "gemini-flash-lite-latest", "gemini-2.5-flash")
+    private data class Model(val name: String, val optional: Boolean = false)
 
+    // "-latest" aliases follow Google's current models, so the app keeps working when versions change.
+    // Later entries are fallbacks when one is busy, missing or not allowed on the free tier.
+    private val translateModels = listOf(
+        Model("gemini-flash-latest"),
+        Model("gemini-flash-lite-latest"),
+        Model("gemini-2.5-flash"),
+    )
+
+    // Handwriting is hard: try the strongest model first. If the free key cannot use it, fall back to Flash.
+    private val readModels = listOf(
+        Model("gemini-pro-latest", optional = true),
+        Model("gemini-flash-latest"),
+        Model("gemini-2.5-flash"),
+    )
+
+    /** [images]: the original image first, then (optionally) the enhanced copy. */
     fun translate(
         apiKey: String,
-        imageJpeg: ByteArray?,
+        images: List<ByteArray>,
         hindi: String,
         target: TargetLanguage,
         onStatus: (String) -> Unit,
     ): SmartTranslation {
         val json = generate(
             apiKey = apiKey,
-            prompt = prompt(hindi, target, imageJpeg != null),
-            imageJpeg = imageJpeg,
+            models = translateModels,
+            prompt = prompt(hindi, target, images.size),
+            images = images,
             firstStatus = "Gemini is reading and translating to ${target.label}…",
             onStatus = onStatus,
         )
@@ -55,12 +75,13 @@ class GeminiTranslator {
      * Reads the exact Hindi letters from the image, including handwriting
      * (notebook pages, notes, forms) where the on-phone reader struggles. No translation.
      */
-    fun readHindi(apiKey: String, imageJpeg: ByteArray, onStatus: (String) -> Unit): String {
+    fun readHindi(apiKey: String, images: List<ByteArray>, onStatus: (String) -> Unit): String {
         val json = generate(
             apiKey = apiKey,
-            prompt = READ_PROMPT,
-            imageJpeg = imageJpeg,
-            firstStatus = "Gemini is reading the Hindi letters…",
+            models = readModels,
+            prompt = readPrompt(images.size),
+            images = images,
+            firstStatus = "Gemini Pro is reading the handwriting… (can take up to a minute)",
             onStatus = onStatus,
         )
         return json.optString("hindi").trim()
@@ -68,19 +89,24 @@ class GeminiTranslator {
 
     private fun generate(
         apiKey: String,
+        models: List<Model>,
         prompt: String,
-        imageJpeg: ByteArray?,
+        images: List<ByteArray>,
         firstStatus: String,
         onStatus: (String) -> Unit,
     ): JSONObject {
-        val body = requestBody(prompt, imageJpeg).toString()
+        val body = requestBody(prompt, images).toString()
         var lastError: GeminiException? = null
         for ((index, model) in models.withIndex()) {
-            onStatus(if (index == 0) firstStatus else "Trying another Gemini model…")
+            onStatus(if (index == 0) firstStatus else "Trying Gemini ${model.name.removePrefix("gemini-")}…")
             try {
-                return parse(call(apiKey, model, body))
+                return parse(call(apiKey, model.name, body))
             } catch (e: RetryableException) {
                 lastError = GeminiException(e.message ?: "Gemini is busy.")
+            } catch (e: GeminiException) {
+                // A stronger model may not be allowed on the free tier: just use the next one.
+                if (!model.optional || e.invalidKey) throw e
+                lastError = e
             }
         }
         throw lastError ?: GeminiException("Gemini did not answer.")
@@ -93,7 +119,7 @@ class GeminiTranslator {
         val connection = (url.openConnection() as HttpURLConnection).apply {
             requestMethod = "POST"
             connectTimeout = 20_000
-            readTimeout = 120_000
+            readTimeout = 180_000
             doOutput = true
             setRequestProperty("Content-Type", "application/json; charset=utf-8")
             setRequestProperty("x-goog-api-key", apiKey.trim())
@@ -113,6 +139,7 @@ class GeminiTranslator {
                     GeminiException(
                         "The Gemini API key isn't valid. Open Settings and paste the key again from aistudio.google.com/apikey.",
                         keyProblem = true,
+                        invalidKey = true,
                     )
                 code == 401 || code == 403 ->
                     GeminiException(
@@ -135,9 +162,9 @@ class GeminiTranslator {
         }
     }
 
-    private fun requestBody(prompt: String, imageJpeg: ByteArray?): JSONObject {
+    private fun requestBody(prompt: String, images: List<ByteArray>): JSONObject {
         val parts = JSONArray().put(JSONObject().put("text", prompt))
-        if (imageJpeg != null) {
+        for (imageJpeg in images) {
             parts.put(
                 JSONObject().put(
                     "inlineData",
@@ -188,16 +215,20 @@ class GeminiTranslator {
         }
     }
 
-    private fun prompt(hindi: String, target: TargetLanguage, hasImage: Boolean): String {
+    private fun prompt(hindi: String, target: TargetLanguage, imageCount: Int): String {
         val language = when (target) {
             TargetLanguage.ENGLISH -> "English"
             TargetLanguage.TAMIL -> "Tamil (தமிழ், written in Tamil script)"
         }
-        val source = if (hasImage) {
-            "The attached image is a phone screenshot or photo containing Hindi text (printed or handwritten). " +
-                "Below is the text an on-phone OCR read from it. The OCR may have mistakes; the user may also have corrected it."
-        } else {
-            "Below is Hindi text read from a phone screenshot by OCR. It may contain recognition mistakes."
+        val source = when {
+            imageCount >= 2 ->
+                "Image 1 is a phone screenshot or photo with Hindi text (printed or handwritten, possibly a dim notebook page). " +
+                    "Image 2 is the same picture cleaned up (shadows removed, contrast increased) to make faint handwriting easier to read. " +
+                    "Use both. Below is what an on-phone OCR read; it may be wrong or the user may have corrected it."
+            imageCount == 1 ->
+                "The attached image is a phone screenshot or photo with Hindi text (printed or handwritten). " +
+                    "Below is what an on-phone OCR read; it may be wrong or the user may have corrected it."
+            else -> "Below is Hindi text read from a phone screenshot by OCR. It may contain recognition mistakes."
         }
         return """
             You help a person in India understand Hindi text.
@@ -208,9 +239,14 @@ class GeminiTranslator {
             ${hindi.ifBlank { "(empty — read the text from the image)" }}
             >>>
 
+            ONLY the Hindi message itself counts. IGNORE and never include:
+            phone status bar (time, battery, network), app buttons and menus (Share, Edit, Delete, Back…),
+            notebook printing (Date ____, Page No., brand names, ruled lines, margins), page numbers,
+            crossed-out words, doodles, watermarks and stray marks.
+
             Do these three things:
-            1. "hindi": the Hindi text as it really appears${if (hasImage) " in the image" else ""}, with OCR mistakes fixed. Keep the line breaks and order. Keep numbers, dates, amounts, names and any English words exactly. Leave out phone UI such as the clock, battery and app buttons.
-            2. "translation": a faithful, natural translation of that whole Hindi text into $language. Translate meaning, not word by word, and keep the same line and paragraph structure. Keep numbers, dates, amounts and names exactly. Do not add or leave out information.${if (target == TargetLanguage.TAMIL) " Translate directly from Hindi to Tamil; do not go through English." else ""}
+            1. "hindi": the Hindi text as it really appears${if (imageCount > 0) " in the image" else ""}, with OCR mistakes fixed. Keep the line breaks and order. Keep numbers, dates and names exactly. For unclear handwriting, choose the real Hindi word that fits the context; write [?] only if a word truly cannot be read.
+            2. "translation": a faithful, natural translation of that Hindi text into $language. Translate meaning, not word by word, and keep the same line and paragraph structure. Keep numbers, dates, amounts and names exactly. Do not add or leave out information. Do not translate or mention the ignored content.${if (target == TargetLanguage.TAMIL) " Translate directly from Hindi to Tamil; do not go through English." else ""}
             3. "meaning": in $language, one or two short sentences saying what this text is about and what (if anything) it asks the reader to do. If it is about medicine, health, law, police, banking or government, also say to confirm it with a pharmacist, doctor, the bank or the issuing office.
 
             If there is no Hindi text, set "hindi" and "translation" to "" and explain in "meaning".
@@ -220,21 +256,34 @@ class GeminiTranslator {
     }
 }
 
-private val READ_PROMPT = """
-    The attached image is a photo or screenshot that contains Hindi (Devanagari) text.
-    It may be HANDWRITTEN, for example a notebook page, notes, a letter or a form, or it may be printed.
+private fun readPrompt(imageCount: Int): String {
+    val images = if (imageCount >= 2) {
+        "Image 1 is the original photo or screenshot. Image 2 is the SAME page cleaned up (shadows removed, " +
+            "contrast boosted) so faint or low-light pen strokes are easier to see. Compare both images for every word."
+    } else {
+        "The attached image is a photo or screenshot."
+    }
+    return """
+        You are an expert at reading Hindi (Devanagari) handwriting.
+        $images
+        It is usually a HANDWRITTEN notebook page, often photographed in low light, but it may also be printed text.
 
-    Transcribe the Hindi text exactly, letter by letter:
-    - Write exactly what is written. Do not translate, summarise, correct grammar or "improve" spelling.
-    - Get every matra, halant (्), nukta (़), anusvara (ं), chandrabindu (ँ) and conjunct right.
-    - Keep the original line breaks and reading order (top to bottom, left to right). Put a blank line between separate paragraphs, notes or columns.
-    - Keep numbers, dates, amounts, names and any English words exactly as written.
-    - Leave out phone UI such as the clock, battery and app buttons, and ruled lines or doodles.
-    - If a word cannot be read at all, write [?] in its place. Do not guess whole sentences.
+        Transcribe ONLY the Hindi writing on the page, exactly, letter by letter:
+        - Read line by line, top to bottom. Use the meaning of the sentence to decide unclear letters
+          (for example क/फ, ब/व, घ/ध, म/भ, ष/प, र/ऱ, matras ि/ी, ु/ू, े/ै), always choosing real Hindi words that fit the context.
+        - Get every matra, halant (्), nukta (़), anusvara (ं), chandrabindu (ँ), visarga (ः) and conjunct right.
+        - Keep the writer's spelling as written; do not translate, summarise or rewrite.
+        - Keep the original line breaks. Put a blank line between separate paragraphs, notes or columns.
+        - Keep numbers, dates and names that are part of the Hindi notes.
+        - IGNORE and never output: the phone status bar (time, battery, network), app buttons and menus,
+          printed notebook parts (Date ____, Page No., brand names, ruled lines, margin lines), page numbers,
+          crossed-out words, doodles, watermarks and stray marks or symbols.
+        - If a word truly cannot be read even with context, write [?] in its place. Never invent whole lines.
 
-    Reply with only this JSON object and nothing else:
-    {"hindi": "..."}
-""".trimIndent()
+        Reply with only this JSON object and nothing else:
+        {"hindi": "..."}
+    """.trimIndent()
+}
 
 /** Pure helpers (unit-tested). */
 object GeminiText {

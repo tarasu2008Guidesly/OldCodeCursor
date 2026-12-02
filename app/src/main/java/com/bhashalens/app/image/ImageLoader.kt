@@ -65,34 +65,87 @@ object ImageLoader {
         return upright(file, decode(file, sample))
     }
 
-    /** JPEG for sending to Gemini: long side up to 2048 px keeps Hindi sharp and the upload small. */
-    fun encodeForUpload(file: File, maxSide: Int = 2048): ByteArray {
+    /** Upright bitmap whose long side is at most [maxSide] (scaled down smoothly when larger). */
+    fun decodeUpright(file: File, maxSide: Int): Bitmap {
         val (width, height) = bounds(file)
         var sample = 1
         while (max(width, height) / (sample * 2) >= maxSide) sample *= 2
         val upright = upright(file, decode(file, sample))
         val longSide = max(upright.width, upright.height)
-        val scaled = if (longSide > maxSide) {
-            val factor = maxSide.toFloat() / longSide
-            Bitmap.createScaledBitmap(
-                upright,
-                (upright.width * factor).roundToInt().coerceAtLeast(1),
-                (upright.height * factor).roundToInt().coerceAtLeast(1),
-                true,
-            )
-        } else {
-            upright
-        }
+        if (longSide <= maxSide) return upright
+        val factor = maxSide.toFloat() / longSide
+        val scaled = Bitmap.createScaledBitmap(
+            upright,
+            (upright.width * factor).roundToInt().coerceAtLeast(1),
+            (upright.height * factor).roundToInt().coerceAtLeast(1),
+            true,
+        )
+        if (scaled !== upright) upright.recycle()
+        return scaled
+    }
+
+    /** JPEG of the original for Gemini: long side up to [maxSide] keeps handwriting sharp. */
+    fun encodeForUpload(file: File, maxSide: Int = 2048): ByteArray {
+        val bitmap = decodeUpright(file, maxSide)
         return try {
-            java.io.ByteArrayOutputStream().use { out ->
-                scaled.compress(Bitmap.CompressFormat.JPEG, 90, out)
-                out.toByteArray()
-            }
+            jpeg(bitmap, 90)
         } finally {
-            if (scaled !== upright) scaled.recycle()
-            upright.recycle()
+            bitmap.recycle()
         }
     }
+
+    /** Cleaned-up copy (shadows removed, contrast boosted) for dim notebook photos. */
+    fun encodeEnhancedForUpload(file: File, maxSide: Int = 2400): ByteArray {
+        val bitmap = decodeUpright(file, maxSide)
+        val enhanced = try {
+            Enhancer.enhance(bitmap)
+        } finally {
+            bitmap.recycle()
+        }
+        return try {
+            jpeg(enhanced, 90)
+        } finally {
+            enhanced.recycle()
+        }
+    }
+
+    /** Enhanced bitmap for the phone's own reader (same clean-up, kept in memory). */
+    fun decodeEnhancedForOcr(file: File, maxSide: Int = 2400): Bitmap {
+        val bitmap = decodeUpright(file, maxSide)
+        return try {
+            Enhancer.enhance(bitmap)
+        } finally {
+            bitmap.recycle()
+        }
+    }
+
+    /**
+     * Crops [source] to the fractions [left]..[right] x [top]..[bottom] (0..1 of the upright image)
+     * and writes the result to [destination] as a high-quality JPEG.
+     */
+    fun crop(source: File, destination: File, left: Float, top: Float, right: Float, bottom: Float) {
+        val bitmap = decodeUpright(source, 4096)
+        try {
+            val x = (left.coerceIn(0f, 1f) * bitmap.width).roundToInt().coerceIn(0, bitmap.width - 1)
+            val y = (top.coerceIn(0f, 1f) * bitmap.height).roundToInt().coerceIn(0, bitmap.height - 1)
+            val w = ((right - left).coerceIn(0f, 1f) * bitmap.width).roundToInt().coerceIn(1, bitmap.width - x)
+            val h = ((bottom - top).coerceIn(0f, 1f) * bitmap.height).roundToInt().coerceIn(1, bitmap.height - y)
+            val cropped = Bitmap.createBitmap(bitmap, x, y, w, h)
+            try {
+                destination.writeBytes(jpeg(cropped, 95))
+            } finally {
+                if (cropped !== bitmap) cropped.recycle()
+            }
+        } finally {
+            bitmap.recycle()
+        }
+    }
+
+    private fun jpeg(bitmap: Bitmap, quality: Int): ByteArray =
+        java.io.ByteArrayOutputStream().use { out ->
+            bitmap.compress(Bitmap.CompressFormat.JPEG, quality, out)
+            out.toByteArray()
+        }
 
     private fun bounds(file: File): Pair<Int, Int> {
         val options = BitmapFactory.Options().apply { inJustDecodeBounds = true }

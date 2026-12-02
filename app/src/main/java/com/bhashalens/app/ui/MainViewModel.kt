@@ -8,6 +8,7 @@ import androidx.core.content.FileProvider
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.bhashalens.app.image.ImageLoader
+import com.bhashalens.app.ocr.HindiCleanup
 import com.bhashalens.app.ocr.HindiReader
 import com.bhashalens.app.speech.SPEECH_RATES
 import com.bhashalens.app.speech.Speaker
@@ -63,6 +64,10 @@ data class UiState(
     val readBy: String = "",
     /** Settings: read every new image with Gemini (best for handwriting / notebooks). */
     val autoGeminiRead: Boolean = false,
+    /** Settings: drop non-Hindi lines (phone UI, page headers, ruled-line marks). */
+    val hindiOnly: Boolean = true,
+    val showCrop: Boolean = false,
+    val cropped: Boolean = false,
 )
 
 class MainViewModel(application: Application) : AndroidViewModel(application) {
@@ -79,12 +84,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             speechRate = prefs.getFloat(KEY_RATE, 1.0f).takeIf { it in SPEECH_RATES } ?: 1.0f,
             hasApiKey = apiKey().isNotBlank(),
             autoGeminiRead = prefs.getBoolean(KEY_AUTO_GEMINI_READ, false),
+            hindiOnly = prefs.getBoolean(KEY_HINDI_ONLY, true),
         ),
     )
     val state: StateFlow<UiState> = _state.asStateFlow()
 
     private var job: Job? = null
+    /** The image being read (the crop, when one is applied). */
     private var imageFile: File? = null
+    /** The image as picked / shared / photographed. */
+    private var originalFile: File? = null
     private var cameraFile: File? = null
 
     // ---- Step 0: get an image ----------------------------------------------------------
@@ -114,6 +123,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             speechRate = previous.speechRate,
             hasApiKey = previous.hasApiKey,
             autoGeminiRead = previous.autoGeminiRead,
+            hindiOnly = previous.hindiOnly,
         )
         job = viewModelScope.launch {
             try {
@@ -126,25 +136,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         ImageLoader.copyToCache(app, uri)
                     }
                 }
+                originalFile = file
                 imageFile = file
                 val preview = withContext(Dispatchers.IO) { ImageLoader.decodePreview(file) }
                 _state.update { it.copy(preview = preview) }
-                val key = apiKey()
-                if (_state.value.autoGeminiRead && key.isNotBlank()) {
-                    try {
-                        readHindiWithGemini(file, key)
-                    } catch (e: CancellationException) {
-                        throw e
-                    } catch (e: Throwable) {
-                        // Gemini unavailable (no internet, limit reached…): fall back to the phone's reader.
-                        readHindi(file)
-                        _state.update {
-                            it.copy(info = "Gemini could not read it (${e.message ?: "error"}), so the phone's reader was used.")
-                        }
-                    }
-                } else {
-                    readHindi(file)
-                }
+                readImage(file)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Throwable) {
@@ -154,6 +150,76 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     // ---- Step 1: read the Hindi ---------------------------------------------------------
+
+    /** Reads with Gemini when "Always read with Gemini" is on, else with the phone. */
+    private suspend fun readImage(file: File) {
+        val key = apiKey()
+        if (_state.value.autoGeminiRead && key.isNotBlank()) {
+            try {
+                readHindiWithGemini(file, key)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                // Gemini unavailable (no internet, limit reached…): fall back to the phone's reader.
+                readHindi(file)
+                _state.update {
+                    it.copy(info = "Gemini could not read it (${e.message ?: "error"}), so the phone's reader was used.")
+                }
+            }
+        } else {
+            readHindi(file)
+        }
+    }
+
+    // ---- Crop -----------------------------------------------------------------------------
+
+    fun openCrop() {
+        if (_state.value.busy == null && imageFile != null) _state.update { it.copy(showCrop = true) }
+    }
+
+    fun closeCrop() = _state.update { it.copy(showCrop = false) }
+
+    /** Crop to the box the user drew (fractions of the image), then read again. */
+    fun applyCrop(left: Float, top: Float, right: Float, bottom: Float) {
+        val source = imageFile ?: return
+        _state.update { it.copy(showCrop = false) }
+        if (_state.value.busy != null) return
+        job = viewModelScope.launch {
+            _state.update { it.copy(busy = "Cropping…", error = null, info = null) }
+            try {
+                val app = getApplication<Application>()
+                val cropped = File(ImageLoader.imagesDir(app), "cropped.jpg")
+                val preview = withContext(Dispatchers.IO) {
+                    ImageLoader.crop(source, cropped, left, top, right, bottom)
+                    ImageLoader.decodePreview(cropped)
+                }
+                imageFile = cropped
+                _state.update { it.copy(preview = preview, cropped = true) }
+                readImage(cropped)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                _state.update { it.copy(busy = null, error = describe("Could not crop", e)) }
+            }
+        }
+    }
+
+    fun resetCrop() {
+        val original = originalFile ?: return
+        if (_state.value.busy != null) return
+        job = viewModelScope.launch {
+            try {
+                val preview = withContext(Dispatchers.IO) { ImageLoader.decodePreview(original) }
+                imageFile = original
+                _state.update { it.copy(preview = preview, cropped = false) }
+                readImage(original)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                _state.update { it.copy(busy = null, error = describe("Could not restore the image", e)) }
+            }
+        }
+    }
 
     fun readAgain() {
         val file = imageFile ?: return
@@ -173,12 +239,29 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _state.update {
             it.copy(busy = "Reading Hindi text…", error = null, info = null, translations = emptyMap())
         }
-        val bitmap = withContext(Dispatchers.IO) { ImageLoader.decodeForOcr(file) }
-        val result = try {
-            reader.read(bitmap)
+        val plain = withContext(Dispatchers.IO) { ImageLoader.decodeForOcr(file) }
+        val first = try {
+            reader.read(plain)
         } finally {
-            bitmap.recycle()
+            plain.recycle()
         }
+        // Also read a cleaned-up copy (helps dim, shadowed or faint pages) and keep the better reading.
+        _state.update { it.copy(busy = "Reading the cleaned-up image too…") }
+        val second = try {
+            val enhanced = withContext(Dispatchers.IO) { ImageLoader.decodeEnhancedForOcr(file) }
+            try {
+                reader.read(enhanced)
+            } finally {
+                enhanced.recycle()
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Throwable) {
+            null
+        }
+        val best = if (second != null && second.hindiLetters > first.hindiLetters) second else first
+        val text = if (_state.value.hindiOnly) HindiCleanup.clean(best.text) else best.text
+        val result = best.copy(text = text)
         val info = when {
             result.text.isBlank() ->
                 "No text was found on the phone. Try Smart translate (Gemini reads the image itself), or use a sharper screenshot."
@@ -219,11 +302,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _state.update {
             it.copy(busy = "Preparing the image for Gemini…", error = null, info = null, translations = emptyMap())
         }
-        val text = withContext(Dispatchers.IO) {
-            // Larger upload than for translation: handwriting needs the detail.
-            val jpeg = ImageLoader.encodeForUpload(file, maxSide = 3072)
-            gemini.readHindi(key, jpeg) { status -> _state.update { it.copy(busy = status) } }
+        val raw = withContext(Dispatchers.IO) {
+            // Original at high resolution (handwriting needs detail) + a cleaned-up copy for low light.
+            val images = listOf(
+                ImageLoader.encodeForUpload(file, maxSide = 3072),
+                ImageLoader.encodeEnhancedForUpload(file),
+            )
+            gemini.readHindi(key, images) { status -> _state.update { it.copy(busy = status) } }
         }
+        val text = if (_state.value.hindiOnly) HindiCleanup.clean(raw) else raw
         _state.update {
             it.copy(
                 busy = null,
@@ -233,6 +320,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 info = if (text.isBlank()) "Gemini found no Hindi text in this image." else null,
             )
         }
+    }
+
+    fun setHindiOnly(value: Boolean) {
+        prefs.edit().putBoolean(KEY_HINDI_ONLY, value).apply()
+        _state.update { it.copy(hindiOnly = value) }
     }
 
     fun setAutoGeminiRead(value: Boolean) {
@@ -284,8 +376,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             _state.update { it.copy(busy = "Preparing the image for Gemini…", error = null, info = null) }
             try {
                 val result = withContext(Dispatchers.IO) {
-                    val jpeg = file?.let { ImageLoader.encodeForUpload(it) }
-                    gemini.translate(key, jpeg, hindi, target) { status ->
+                    val images = if (file == null) {
+                        emptyList()
+                    } else {
+                        listOf(ImageLoader.encodeForUpload(file), ImageLoader.encodeEnhancedForUpload(file, maxSide = 2048))
+                    }
+                    gemini.translate(key, images, hindi, target) { status ->
                         _state.update { it.copy(busy = status) }
                     }
                 }
@@ -420,6 +516,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         const val KEY_RATE = "speech_rate"
         const val KEY_GEMINI = "gemini_api_key"
         const val KEY_AUTO_GEMINI_READ = "auto_gemini_read"
+        const val KEY_HINDI_ONLY = "hindi_only"
     }
 
     override fun onCleared() {

@@ -153,6 +153,14 @@ fun BhashaLensScreen(viewModel: MainViewModel) {
                         .heightIn(max = 300.dp)
                         .clip(MaterialTheme.shapes.medium),
                 )
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    OutlinedButton(onClick = viewModel::openCrop, enabled = idle) {
+                        Text(if (state.cropped) "✂ Crop again" else "✂ Crop to the writing")
+                    }
+                    if (state.cropped) {
+                        TextButton(onClick = viewModel::resetCrop, enabled = idle) { Text("Undo crop") }
+                    }
+                }
             }
 
             state.busy?.let { label ->
@@ -277,11 +285,22 @@ fun BhashaLensScreen(viewModel: MainViewModel) {
         }
     }
 
+    val cropSource = state.preview
+    if (state.showCrop && cropSource != null) {
+        CropDialog(
+            bitmap = cropSource,
+            onCancel = viewModel::closeCrop,
+            onCrop = viewModel::applyCrop,
+        )
+    }
+
     if (state.showSettings) {
         SettingsDialog(
             currentKey = viewModel.apiKey(),
             autoRead = state.autoGeminiRead,
             onAutoRead = viewModel::setAutoGeminiRead,
+            hindiOnly = state.hindiOnly,
+            onHindiOnly = viewModel::setHindiOnly,
             onSave = viewModel::saveApiKey,
             onRemove = viewModel::removeApiKey,
             onDismiss = viewModel::closeSettings,
@@ -376,6 +395,8 @@ private fun SettingsDialog(
     currentKey: String,
     autoRead: Boolean,
     onAutoRead: (Boolean) -> Unit,
+    hindiOnly: Boolean,
+    onHindiOnly: (Boolean) -> Unit,
     onSave: (String) -> Unit,
     onRemove: () -> Unit,
     onDismiss: () -> Unit,
@@ -387,7 +408,10 @@ private fun SettingsDialog(
         onDismissRequest = onDismiss,
         title = { Text("Gemini API key") },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Column(
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+            ) {
                 Text(
                     "Smart translate and Read with Gemini use Google Gemini's free tier. Get a free key at aistudio.google.com/apikey, " +
                         "then paste it here. The key is saved only on this phone.",
@@ -426,6 +450,18 @@ private fun SettingsDialog(
                     }
                     Spacer(Modifier.width(8.dp))
                     Switch(checked = autoRead, onCheckedChange = onAutoRead)
+                }
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("Hindi only", style = MaterialTheme.typography.titleSmall)
+                        Text(
+                            "Remove phone/app text, page headers, ruled-line marks and other non-Hindi lines.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    Spacer(Modifier.width(8.dp))
+                    Switch(checked = hindiOnly, onCheckedChange = onHindiOnly)
                 }
             }
         },
